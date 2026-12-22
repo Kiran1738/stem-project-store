@@ -1,0 +1,5 @@
+streamlit>=1.41.0
+SQLAlchemy>=2.0.35
+psycopg2-binary>=2.9.9
+qrcode[pil]>=8.0
+Pillow>=11.0.0
