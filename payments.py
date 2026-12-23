@@ -203,12 +203,14 @@ def send_telegram_order_alert(
     coupon_code: str = "",
     discount_amount: float = 0.0,
     payment_note: str = "",
+    has_screenshot: bool = False,
 ) -> bool:
     items_escaped = ", ".join(html.escape(t) for t in project_titles)
     coupon_line = ""
     if coupon_code:
         coupon_line = f"\n🏷️ <b>Coupon:</b> <code>{html.escape(coupon_code)}</code> (-₹{discount_amount:,.2f})"
 
+    ss_line = "\n📸 <b>Screenshot:</b> Attached in Admin Panel" if has_screenshot else "\n📸 <b>Screenshot:</b> Not attached"
     note_line = f"\n📝 <b>Note:</b> {html.escape(payment_note)}" if payment_note else ""
     status_header = "🆓 <b>FREE PROJECT CLAIMED</b>" if total_amount <= 0 else "🔔 <b>NEW PROJECTX UPI ORDER</b>"
 
@@ -220,11 +222,11 @@ def send_telegram_order_alert(
         f"📧 <b>Email:</b> {html.escape(buyer_email)}\n"
         f"📞 <b>Phone:</b> {html.escape(buyer_phone)}\n"
         f"📦 <b>Projects:</b> {items_escaped}\n"
-        f"💰 <b>Payable Amount:</b> <b>₹{total_amount:,.2f}</b>{coupon_line}\n"
+        f"💰 <b>Expected Exact Amount:</b> <b>₹{total_amount:,.2f}</b>{coupon_line}\n"
         f"🔢 <b>12-Digit UTR:</b> <code>{html.escape(utr_number)}</code>"
-        f"{note_line}\n"
+        f"{ss_line}{note_line}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
-        f"Tap UTR above to copy and verify in your UPI app."
+        f"Verify exact rupee credit (₹{total_amount:,.2f}) against UTR before approving."
     )
     ok, _ = _post_telegram_html(msg)
     return ok
@@ -233,6 +235,6 @@ def send_telegram_order_alert(
 def send_telegram_test_alert(store_name: str) -> tuple[bool, str]:
     msg = (
         f"✅ <b>{html.escape(store_name)} — Telegram Bot Connected!</b>\n"
-        f"New customer orders send instant Order ID, Amount, and tap-to-copy 12-digit UTR alerts here."
+        f"New customer orders send instant Order ID, Expected Amount, and tap-to-copy 12-digit UTR alerts here."
     )
     return _post_telegram_html(msg)
