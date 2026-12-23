@@ -1,4 +1,5 @@
 import hmac
+import html
 import re
 import uuid
 import streamlit as st
@@ -10,7 +11,6 @@ from db import (
     Project,
     fetch_public_catalog,
     fetch_unlocked_projects_for_order,
-    get_secret,
     get_session_factory,
 )
 from payments import (
@@ -22,7 +22,10 @@ from payments import (
     send_unlock_email_if_configured,
 )
 
-# Customize these lists anytime to match your STEM curriculum & competition tracks
+# Customize your store brand name & tagline here
+STORE_NAME = "STEM Project Lab"
+STORE_TAGLINE = "School-to-College Exhibition & Competition Blueprints"
+
 GRADE_OPTIONS = [
     "School (Grades 6-8)",
     "High School (Grades 9-12)",
@@ -42,45 +45,376 @@ SUBJECT_OPTIONS = [
 
 DIFFICULTY_OPTIONS = ["Basic", "Intermediate", "Hard"]
 
-st.set_page_config(page_title="STEM Expo & Project Blueprint Store", layout="wide", initial_sidebar_state="collapsed")
+# Visual gradients & icons when a project card has no uploaded cover photo yet
+SUBJECT_VISUALS = {
+    "Robotics": ("🤖", "linear-gradient(135deg, #1E3A8A 0%, #3B82F6 100%)"),
+    "IoT & Smart Systems": ("📡", "linear-gradient(135deg, #0F766E 0%, #14B8A6 100%)"),
+    "Renewable Energy & IoT": ("☀️", "linear-gradient(135deg, #047857 0%, #10B981 100%)"),
+    "Renewable Energy": ("☀️", "linear-gradient(135deg, #047857 0%, #10B981 100%)"),
+    "Mechanical & Physics": ("⚙️", "linear-gradient(135deg, #B45309 0%, #F59E0B 100%)"),
+    "AI & Computer Vision": ("🧠", "linear-gradient(135deg, #5B21B6 0%, #8B5CF6 100%)"),
+    "Core Electronics": ("🔌", "linear-gradient(135deg, #1D4ED8 0%, #06B6D4 100%)"),
+    "Chemistry & Bio-STEM": ("🧬", "linear-gradient(135deg, #9D174D 0%, #EC4899 100%)"),
+    "Aeromodelling & Drones": ("🛸", "linear-gradient(135deg, #334155 0%, #64748B 100%)"),
+}
 
+NAV_KEYS = ["Home", "Projects", "Cart", "Unlock", "Admin"]
+
+
+def safe_get_secret(key: str, default: str = "") -> str:
+    try:
+        return str(st.secrets.get(key, default))
+    except Exception:
+        return default
+
+
+st.set_page_config(
+    page_title=f"{STORE_NAME} | STEM Projects",
+    page_icon="🔬",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
+# Responsive CSS clearing Streamlit's fixed top toolbar and adapting across 320px phones to 1920px+ PCs
 st.markdown(
     """
     <style>
-    .block-container { padding-top: 1.2rem; padding-bottom: 2.5rem; max-width: 1200px; }
+    /* 1. Clear Streamlit's 60px fixed top toolbar so top nav is NEVER cut off */
+    [data-testid="stAppViewBlockContainer"],
+    [data-testid="stMain"] .block-container,
+    .block-container {
+        padding-top: 4.5rem !important;
+        padding-bottom: 3rem !important;
+        padding-left: 1.5rem !important;
+        padding-right: 1.5rem !important;
+        max-width: 1220px !important;
+    }
+
+    /* 2. Top Brand Strip */
+    .brand-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        background: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-radius: 14px;
+        padding: 0.7rem 1.1rem;
+        margin-bottom: 0.6rem;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .brand-left {
+        display: flex;
+        align-items: center;
+        gap: 0.65rem;
+    }
+    .brand-logo {
+        width: 38px;
+        height: 38px;
+        border-radius: 10px;
+        background: linear-gradient(135deg, #1E3A8A, #2563EB);
+        color: #FFFFFF;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.2rem;
+        flex-shrink: 0;
+    }
+    .brand-title {
+        font-size: 1.1rem;
+        font-weight: 800;
+        color: #0F172A;
+        line-height: 1.15;
+        margin: 0;
+    }
+    .brand-sub {
+        font-size: 0.78rem;
+        color: #64748B;
+        margin: 0;
+    }
+    .brand-cart-chip {
+        background: #EFF6FF;
+        color: #1D4ED8;
+        border: 1px solid #BFDBFE;
+        font-weight: 700;
+        font-size: 0.8rem;
+        padding: 4px 12px;
+        border-radius: 999px;
+    }
+
+    /* 3. Responsive Top Navigation Pill Bar (PC single row, Mobile 2-row flex grid) */
+    .st-key-nav_bar {
+        background: #FFFFFF;
+        padding: 6px;
+        border-radius: 14px;
+        border: 1px solid #CBD5E1;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+        margin-bottom: 1.1rem;
+    }
+    .st-key-nav_bar [data-testid="stPills"] > div,
+    .st-key-nav_bar [role="radiogroup"] {
+        display: flex !important;
+        flex-wrap: wrap !important;
+        gap: 6px !important;
+        width: 100% !important;
+    }
+    .st-key-nav_bar button {
+        flex: 1 1 0% !important;
+        min-width: 120px !important;
+        min-height: 42px !important;
+        justify-content: center !important;
+        border-radius: 10px !important;
+        background-color: #F8FAFC !important;
+        color: #1E293B !important;
+        border: 1px solid #E2E8F0 !important;
+        font-weight: 600 !important;
+        font-size: 0.92rem !important;
+        padding: 0.4rem 0.75rem !important;
+        transition: all 0.15s ease-in-out !important;
+    }
+    .st-key-nav_bar button:hover {
+        background-color: #EFF6FF !important;
+        border-color: #60A5FA !important;
+        color: #1D4ED8 !important;
+    }
+    .st-key-nav_bar button[aria-checked="true"],
+    .st-key-nav_bar button[aria-pressed="true"],
+    .st-key-nav_bar button[kind*="Active"] {
+        background: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%) !important;
+        color: #FFFFFF !important;
+        border-color: #1D4ED8 !important;
+        box-shadow: 0 3px 10px rgba(37, 99, 235, 0.28) !important;
+    }
+    .st-key-nav_bar button[aria-checked="true"] *,
+    .st-key-nav_bar button[aria-pressed="true"] *,
+    .st-key-nav_bar button[kind*="Active"] * {
+        color: #FFFFFF !important;
+    }
+
+    /* 4. Hero Section */
     .hero-box {
-        background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 100%);
-        color: white; padding: 2rem 1.8rem; border-radius: 16px; margin-bottom: 1.2rem;
+        background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 60%, #1D4ED8 100%);
+        color: #FFFFFF;
+        padding: 2rem 2rem;
+        border-radius: 18px;
+        margin-bottom: 1rem;
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+    }
+    .hero-kicker {
+        display: inline-block;
+        background: rgba(255, 255, 255, 0.15);
+        color: #E0F2FE;
+        font-size: 0.76rem;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        padding: 4px 12px;
+        border-radius: 999px;
+        margin-bottom: 0.65rem;
+    }
+    .hero-title {
+        color: #FFFFFF !important;
+        font-size: clamp(1.4rem, 2.6vw, 2.05rem);
+        font-weight: 800;
+        line-height: 1.25;
+        margin: 0 0 0.55rem 0;
+    }
+    .hero-desc {
+        color: #E2E8F0;
+        font-size: clamp(0.92rem, 1.4vw, 1.05rem);
+        line-height: 1.55;
+        margin: 0 0 1rem 0;
+        max-width: 780px;
+    }
+    .hero-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+    .hero-chip {
+        background: rgba(15, 23, 42, 0.45);
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        color: #F8FAFC;
+        font-size: 0.8rem;
+        padding: 5px 11px;
+        border-radius: 8px;
+    }
+
+    /* 5. Project Card Cover Banners & Badges */
+    .card-banner {
+        position: relative;
+        height: 125px;
+        border-radius: 12px;
+        padding: 0.85rem 1rem;
+        color: #FFFFFF;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        margin-bottom: 0.75rem;
+        overflow: hidden;
+    }
+    .card-banner-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+    .card-icon {
+        font-size: 2rem;
+        line-height: 1;
+    }
+    .price-pill {
+        background: #FFFFFF;
+        color: #0F172A;
+        font-weight: 800;
+        font-size: 0.95rem;
+        padding: 4px 12px;
+        border-radius: 999px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+    }
+    .card-banner-sub {
+        font-size: 0.8rem;
+        font-weight: 600;
+        color: rgba(255, 255, 255, 0.92);
+    }
+    .photo-price-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin: 0.35rem 0 0.45rem 0;
     }
     .badge-pill {
-        display: inline-block; padding: 3px 10px; border-radius: 999px;
-        font-size: 0.76rem; font-weight: 600; margin-right: 6px; margin-bottom: 6px;
-        background: #EFF6FF; color: #1D4ED8;
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 0.75rem;
+        font-weight: 600;
+        margin-right: 5px;
+        margin-bottom: 5px;
+        background: #EFF6FF;
+        color: #1D4ED8;
+        border: 1px solid #DBEAFE;
     }
+    .diff-basic { background: #F0FDF4; color: #15803D; border-color: #BBF7D0; }
+    .diff-intermediate { background: #FEF3C7; color: #B45309; border-color: #FDE68A; }
+    .diff-hard { background: #FEF2F2; color: #B91C1C; border-color: #FECACA; }
+
     .inc-pill {
-        display: inline-block; padding: 2px 9px; border-radius: 6px;
-        font-size: 0.74rem; margin-right: 5px; margin-bottom: 5px;
-        background: #F0FDF4; color: #15803D; border: 1px solid #BBF7D0;
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 6px;
+        font-size: 0.73rem;
+        font-weight: 500;
+        margin-right: 5px;
+        margin-bottom: 5px;
+        background: #F8FAFC;
+        color: #334155;
+        border: 1px solid #E2E8F0;
     }
-    @media (max-width: 640px) {
-        .block-container { padding-left: 0.75rem; padding-right: 0.75rem; }
-        .hero-box { padding: 1.3rem 1.1rem; }
+    .proj-title {
+        font-size: 1.08rem;
+        font-weight: 700;
+        color: #0F172A;
+        line-height: 1.35;
+        margin: 0.2rem 0 0.45rem 0;
+    }
+    .proj-brief {
+        font-size: 0.88rem;
+        color: #475569;
+        line-height: 1.5;
+        margin-bottom: 0.65rem;
+    }
+    .meta-strip {
+        font-size: 0.78rem;
+        color: #64748B;
+        background: #F8FAFC;
+        border-radius: 8px;
+        padding: 6px 10px;
+        margin: 0.4rem 0 0.7rem 0;
+        border: 1px solid #F1F5F9;
+    }
+    .step-num {
+        display: inline-block;
+        background: #EFF6FF;
+        color: #2563EB;
+        font-weight: 800;
+        font-size: 0.78rem;
+        padding: 3px 9px;
+        border-radius: 999px;
+        margin-bottom: 0.4rem;
+    }
+
+    /* Constrain uploaded cover thumbnails so cards stay uniform */
+    [data-testid="stImage"] img {
+        border-radius: 10px;
+    }
+
+    /* 6. Tablet & Mobile Breakpoints */
+    @media (max-width: 768px) {
+        [data-testid="stAppViewBlockContainer"],
+        [data-testid="stMain"] .block-container,
+        .block-container {
+            padding-top: 4.15rem !important;
+            padding-left: 0.8rem !important;
+            padding-right: 0.8rem !important;
+            padding-bottom: 2.2rem !important;
+        }
+        .brand-bar {
+            padding: 0.6rem 0.85rem;
+        }
+        .brand-sub {
+            display: none;
+        }
+        .st-key-nav_bar {
+            padding: 5px;
+        }
+        .st-key-nav_bar button {
+            flex: 1 1 calc(33.33% - 6px) !important;
+            min-width: 92px !important;
+            min-height: 39px !important;
+            font-size: 0.81rem !important;
+            padding: 0.3rem 0.4rem !important;
+        }
+        .hero-box {
+            padding: 1.35rem 1.15rem;
+            border-radius: 14px;
+        }
     }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
+# Session state initialization
 if "cart" not in st.session_state:
     st.session_state.cart = {}
 if "active_page" not in st.session_state:
     st.session_state.active_page = "Home"
+if "nav_bar" not in st.session_state:
+    st.session_state.nav_bar = "Home"
 if "pending_order_code" not in st.session_state:
     st.session_state.pending_order_code = None
 
+# Sync programmatic page jumps BEFORE rendering the nav widget
+if st.session_state.get("_goto_page"):
+    target_page = st.session_state.pop("_goto_page")
+    st.session_state.active_page = target_page
+    st.session_state.nav_bar = target_page
 
-def switch_page(page_name: str):
-    st.session_state.active_page = page_name
+
+def switch_page(page_key: str):
+    st.session_state._goto_page = page_key
+
+
+def _on_nav_change():
+    chosen = st.session_state.get("nav_bar")
+    if chosen is None:
+        # Prevent blank deselection if user taps the already-active tab
+        st.session_state.nav_bar = st.session_state.active_page
+    else:
+        st.session_state.active_page = chosen
 
 
 def parse_titled_links(raw_text: str) -> list[dict]:
@@ -101,25 +435,64 @@ def format_titled_links(items: list[dict]) -> str:
     return "\n".join(f"{i.get('title', '')} | {i.get('url', '')}" for i in (items or []))
 
 
-# Mobile & Desktop Top Navigation Bar
-cart_count = len(st.session_state.cart)
-nav_options = ["Home", "Projects", f"Cart ({cart_count})", "Unlock Purchases", "Admin"]
-current_label = f"Cart ({cart_count})" if st.session_state.active_page.startswith("Cart") else st.session_state.active_page
-if current_label not in nav_options:
-    current_label = "Home"
+def diff_badge_class(difficulty: str) -> str:
+    d = difficulty.lower()
+    if "basic" in d:
+        return "badge-pill diff-basic"
+    if "hard" in d:
+        return "badge-pill diff-hard"
+    return "badge-pill diff-intermediate"
 
-selected_nav = st.segmented_control("Navigation", options=nav_options, default=current_label, label_visibility="collapsed")
-if selected_nav and selected_nav != current_label:
-    st.session_state.active_page = "Cart" if selected_nav.startswith("Cart") else selected_nav
-    st.rerun()
+
+catalog = fetch_public_catalog()
+cart_count = len(st.session_state.cart)
+cart_sum = sum(i["price_inr"] for i in st.session_state.cart.values())
+
+# Top Brand Header
+cart_summary_text = f"🛒 {cart_count} item(s) • ₹{cart_sum:,.0f}" if cart_count else "🛒 Cart Empty"
+st.markdown(
+    f"""
+    <div class="brand-bar">
+        <div class="brand-left">
+            <div class="brand-logo">🔬</div>
+            <div>
+                <p class="brand-title">{html.escape(STORE_NAME)}</p>
+                <p class="brand-sub">{html.escape(STORE_TAGLINE)}</p>
+            </div>
+        </div>
+        <div class="brand-cart-chip">{html.escape(cart_summary_text)}</div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+# Responsive Top Navigation Pill Bar
+nav_labels = {
+    "Home": "🏠 Home",
+    "Projects": f"🔬 Projects ({len(catalog)})",
+    "Cart": f"🛒 Cart ({cart_count})",
+    "Unlock": "🔓 Unlock Kit",
+    "Admin": "⚙️ Admin",
+}
+
+st.pills(
+    "Main Navigation",
+    options=NAV_KEYS,
+    format_func=lambda k: nav_labels[k],
+    selection_mode="single",
+    key="nav_bar",
+    on_change=_on_nav_change,
+    label_visibility="collapsed",
+)
 
 
 @st.dialog("Project Overview & Included Deliverables", width="large")
 def show_project_brief_modal(proj: dict):
+    d_cls = diff_badge_class(proj["difficulty"])
     st.markdown(
-        f"<span class='badge-pill'>{proj['grade_level']}</span>"
-        f"<span class='badge-pill'>{proj['subject']}</span>"
-        f"<span class='badge-pill'>{proj['difficulty']}</span>",
+        f"<span class='badge-pill'>{html.escape(proj['grade_level'])}</span>"
+        f"<span class='badge-pill'>{html.escape(proj['subject'])}</span>"
+        f"<span class='{d_cls}'>{html.escape(proj['difficulty'])}</span>",
         unsafe_allow_html=True,
     )
     st.subheader(proj["title"])
@@ -129,22 +502,108 @@ def show_project_brief_modal(proj: dict):
 
     st.write(proj["short_brief"])
     c1, c2 = st.columns(2)
-    c1.metric("Digital Kit Price", f"₹{proj['price_inr']:,.0f}")
-    c2.metric("Est. Hardware Cost", proj["est_hardware_cost"])
-    st.caption(f"**Ideal For:** {proj['expo_tags']}")
+    c1.metric("Digital Blueprint Price", f"₹{proj['price_inr']:,.0f}")
+    c2.metric("Est. Hardware Build Cost", proj["est_hardware_cost"])
+    st.caption(f"🏆 **Recommended Expos:** {proj['expo_tags']}")
 
     bullets = "\n".join(f"- ✅ **{b}**" for b in proj["included_badges"])
-    st.info(f"🔒 **Unlocked for this project after payment verification:**\n{bullets}")
+    st.info(f"🔒 **Unlocked immediately after payment verification:**\n{bullets}")
 
     if proj["id"] in st.session_state.cart:
-        st.success("Already in your cart!")
-    elif st.button(f"Add to Cart — ₹{proj['price_inr']:,.0f}", type="primary", use_container_width=True):
-        st.session_state.cart[proj["id"]] = proj
-        st.rerun()
+        m1, m2 = st.columns(2)
+        if m1.button("Go to Cart & Checkout →", type="primary", use_container_width=True):
+            switch_page("Cart")
+            st.rerun()
+        if m2.button("Remove from Cart", use_container_width=True):
+            del st.session_state.cart[proj["id"]]
+            st.rerun()
+    else:
+        if st.button(f"Add to Cart — ₹{proj['price_inr']:,.0f}", type="primary", use_container_width=True):
+            st.session_state.cart[proj["id"]] = proj
+            st.rerun()
 
 
-catalog = fetch_public_catalog()
-active = "Cart" if st.session_state.active_page.startswith("Cart") else st.session_state.active_page
+def render_project_card(proj: dict, key_prefix: str):
+    """Renders a uniform, responsive project card across Home and Projects pages."""
+    icon, grad = SUBJECT_VISUALS.get(
+        proj["subject"], ("🔧", "linear-gradient(135deg, #1E293B 0%, #3B82F6 100%)")
+    )
+    d_cls = diff_badge_class(proj["difficulty"])
+    img_src = decode_data_uri(proj.get("thumbnail_data", ""))
+
+    with st.container(border=True):
+        if img_src:
+            st.image(img_src, use_container_width=True)
+            st.markdown(
+                f"""
+                <div class="photo-price-row">
+                    <div>
+                        <span class="badge-pill">{html.escape(proj['grade_level'])}</span>
+                        <span class="{d_cls}">{html.escape(proj['difficulty'])}</span>
+                    </div>
+                    <span class="price-pill" style="background:#EFF6FF; color:#1D4ED8; box-shadow:none; border:1px solid #BFDBFE;">
+                        ₹{proj['price_inr']:,.0f}
+                    </span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                f"""
+                <div class="card-banner" style="background: {grad};">
+                    <div class="card-banner-top">
+                        <span class="card-icon">{icon}</span>
+                        <span class="price-pill">₹{proj['price_inr']:,.0f}</span>
+                    </div>
+                    <div class="card-banner-sub">{html.escape(proj['subject'])} • {html.escape(proj['grade_level'])}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                f"<span class='badge-pill'>{html.escape(proj['grade_level'])}</span>"
+                f"<span class='{d_cls}'>{html.escape(proj['difficulty'])}</span>",
+                unsafe_allow_html=True,
+            )
+
+        brief_txt = proj["short_brief"]
+        if len(brief_txt) > 155:
+            brief_txt = brief_txt[:152].rstrip() + "..."
+
+        inc_html = "".join(f"<span class='inc-pill'>🔒 {html.escape(b)}</span>" for b in proj["included_badges"])
+        st.markdown(
+            f"""
+            <div class="proj-title">{html.escape(proj['title'])}</div>
+            <div class="proj-brief">{html.escape(brief_txt)}</div>
+            <div>{inc_html}</div>
+            <div class="meta-strip">
+                🛠️ Est. Hardware: <b>{html.escape(proj['est_hardware_cost'])}</b><br>
+                🏆 {html.escape(proj['expo_tags'])}
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        b1, b2 = st.columns(2)
+        if b1.button("View Details", key=f"{key_prefix}_det_{proj['id']}", use_container_width=True):
+            show_project_brief_modal(proj)
+        if proj["id"] in st.session_state.cart:
+            if b2.button("✓ In Cart", key=f"{key_prefix}_rem_{proj['id']}", use_container_width=True):
+                del st.session_state.cart[proj["id"]]
+                st.rerun()
+        else:
+            if b2.button(
+                f"Add • ₹{proj['price_inr']:,.0f}",
+                key=f"{key_prefix}_add_{proj['id']}",
+                type="primary",
+                use_container_width=True,
+            ):
+                st.session_state.cart[proj["id"]] = proj
+                st.rerun()
+
+
+active = st.session_state.active_page
 
 # =====================================================================
 # 1. HOME PAGE
@@ -153,125 +612,141 @@ if active == "Home":
     st.markdown(
         """
         <div class="hero-box">
-            <h2 style="color:white; margin-bottom:0.4rem;">Competition-Ready STEM & Engineering Project Kits</h2>
-            <p style="font-size:1.05rem; opacity:0.92; margin-bottom:0.4rem;">
-                Browse school-to-college exhibition projects across Robotics, IoT, Mechanical Physics, AI, and Energy —
-                unlocking tailored build manuals, BOMs, diagrams, code, videos, and references.
+            <div class="hero-kicker">🏆 School &amp; College Exhibition Ready</div>
+            <h1 class="hero-title">Competition-Ready STEM &amp; Engineering Project Kits</h1>
+            <p class="hero-desc">
+                Explore tested working-model blueprints across Robotics, IoT, Mechanical Physics, AI, and Clean Energy.
+                Select your project, pay via direct UPI QR, and unlock complete manuals, BOMs, circuit diagrams, code, and guides.
             </p>
+            <div class="hero-chips">
+                <span class="hero-chip">🎓 Grades 6–12 &amp; College</span>
+                <span class="hero-chip">📦 Modular Build Packages</span>
+                <span class="hero-chip">💳 Direct UPI QR Checkout</span>
+            </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
-    c1, c2 = st.columns(2)
-    if c1.button("Browse All Projects →", type="primary", use_container_width=True):
+
+    cta1, cta2 = st.columns(2)
+    if cta1.button("🔬 Browse All STEM Projects →", type="primary", use_container_width=True):
         switch_page("Projects")
         st.rerun()
-    if c2.button("Already Paid? Unlock Your Kit", use_container_width=True):
-        switch_page("Unlock Purchases")
+    if cta2.button("🔓 Already Paid? Unlock Your Kit", use_container_width=True):
+        switch_page("Unlock")
         st.rerun()
 
-    st.markdown("### How It Works")
+    st.markdown("#### Quick Jump by Student Level")
+    lvl_cols = st.columns(3)
+    level_cards = [
+        ("🎒 School (Grades 6–8)", "Working science models, hydraulics & beginner sensors", "School"),
+        ("🧪 High School (Grades 9–12)", "Arduino, IoT automation, solar trackers & Inspire MANAK", "High School"),
+        ("🎓 College / Diploma", "ESP32, Edge AI vision, robotics & symposium prototypes", "College"),
+    ]
+    for col, (l_title, l_desc, l_keyword) in zip(lvl_cols, level_cards):
+        with col:
+            with st.container(border=True):
+                st.markdown(f"**{l_title}**")
+                st.caption(l_desc)
+                if st.button(f"Explore {l_keyword} →", key=f"jmp_{l_keyword}", use_container_width=True):
+                    st.session_state.preset_search = l_keyword
+                    switch_page("Projects")
+                    st.rerun()
+
+    st.markdown("#### How It Works")
     s1, s2, s3 = st.columns(3)
     with s1:
         with st.container(border=True):
-            st.markdown("**1. Filter by Grade & Subject**")
-            st.caption("Find working models suited for school exhibitions, Inspire MANAK, or college symposiums.")
+            st.markdown("<span class='step-num'>STEP 01</span>", unsafe_allow_html=True)
+            st.markdown("**Pick Your Project**")
+            st.caption("Filter by grade level, subject category, or difficulty and review the included deliverables list.")
     with s2:
         with st.container(border=True):
-            st.markdown("**2. Scan Exact-Amount UPI QR**")
-            st.caption("Add projects to cart, pay via GPay/PhonePe/Paytm with zero gateway fees, and enter your 12-digit UTR.")
+            st.markdown("<span class='step-num'>STEP 02</span>", unsafe_allow_html=True)
+            st.markdown("**Scan Exact-Amount UPI QR**")
+            st.caption("Pay directly using GPay, PhonePe, Paytm, or BHIM and submit your 12-digit UPI UTR reference.")
     with s3:
         with st.container(border=True):
-            st.markdown("**3. Access Complete Build Vault**")
-            st.caption("Download the exact BOM, manuals, diagrams, code, troubleshooting guides, and videos for that build.")
+            st.markdown("<span class='step-num'>STEP 03</span>", unsafe_allow_html=True)
+            st.markdown("**Download Full Build Kit**")
+            st.caption("Unlock your BOM, step-by-step manuals, diagrams, code, videos, and troubleshooting guide.")
 
     if catalog:
-        st.markdown("### Latest Projects")
-        cols = st.columns(min(len(catalog), 3))
-        for idx, proj in enumerate(catalog[:3]):
+        st.markdown("#### Featured Project Blueprints")
+        feat_items = catalog[:3]
+        cols = st.columns(len(feat_items))
+        for idx, proj in enumerate(feat_items):
             with cols[idx]:
-                with st.container(border=True):
-                    st.markdown(
-                        f"<span class='badge-pill'>{proj['grade_level']}</span>"
-                        f"<span class='badge-pill'>{proj['subject']}</span>",
-                        unsafe_allow_html=True,
-                    )
-                    st.markdown(f"**{proj['title']}**")
-                    st.caption(proj["short_brief"][:125] + ("..." if len(proj["short_brief"]) > 125 else ""))
-                    inc_html = "".join(f"<span class='inc-pill'>✓ {b}</span>" for b in proj["included_badges"])
-                    st.markdown(inc_html, unsafe_allow_html=True)
-                    st.markdown(f"**₹{proj['price_inr']:,.0f}**")
-                    if st.button("View Brief", key=f"hb_{proj['id']}", use_container_width=True):
-                        show_project_brief_modal(proj)
+                render_project_card(proj, key_prefix="home")
 
 # =====================================================================
 # 2. PROJECTS CATALOG PAGE
 # =====================================================================
 elif active == "Projects":
-    st.subheader("STEM Projects Catalog")
+    st.subheader("🔬 STEM Projects Catalog")
+
     all_grades = sorted({p["grade_level"] for p in catalog})
     all_subjects = sorted({p["subject"] for p in catalog})
+    default_kw = st.session_state.pop("preset_search", "")
 
-    with st.expander("Filter & Search Projects", expanded=True):
-        f1, f2, f3, f4 = st.columns([2, 1.5, 1.5, 1.2])
-        search_q = f1.text_input("Keyword or Competition", placeholder="e.g., Hydraulic, Solar, Inspire, IoT...")
-        sel_grades = f2.multiselect("Grade Level", all_grades)
-        sel_subjects = f3.multiselect("Subject Category", all_subjects)
-        sel_diffs = f4.multiselect("Difficulty", DIFFICULTY_OPTIONS)
+    with st.container(border=True):
+        r1_c1, r1_c2 = st.columns([2.2, 1])
+        search_q = r1_c1.text_input(
+            "Search by keyword, topic, or competition",
+            value=default_kw,
+            placeholder="e.g., Hydraulic, Solar, Inspire, Robotics, School...",
+        )
+        sort_by = r1_c2.selectbox(
+            "Sort Projects",
+            ["Newest First", "Price: Low to High", "Price: High to Low"],
+        )
+
+        r2_c1, r2_c2, r2_c3 = st.columns(3)
+        sel_grades = r2_c1.multiselect("Grade Level", all_grades)
+        sel_subjects = r2_c2.multiselect("Subject Category", all_subjects)
+        sel_diffs = r2_c3.multiselect("Difficulty Level", DIFFICULTY_OPTIONS)
 
     filtered = [
         p for p in catalog
         if (not sel_grades or p["grade_level"] in sel_grades)
         and (not sel_subjects or p["subject"] in sel_subjects)
         and (not sel_diffs or p["difficulty"] in sel_diffs)
-        and (not search_q or search_q.lower().strip() in f"{p['title']} {p['short_brief']} {p['subject']} {p['expo_tags']}".lower())
+        and (
+            not search_q
+            or search_q.lower().strip()
+            in f"{p['title']} {p['short_brief']} {p['subject']} {p['grade_level']} {p['expo_tags']}".lower()
+        )
     ]
 
-    st.caption(f"Showing **{len(filtered)}** project(s)")
-    if not filtered:
-        st.info("No projects match your selected filters.")
-    for row_start in range(0, len(filtered), 2):
-        cols = st.columns(2)
-        for offset, proj in enumerate(filtered[row_start : row_start + 2]):
-            with cols[offset]:
-                with st.container(border=True):
-                    img_src = decode_data_uri(proj.get("thumbnail_data", ""))
-                    if img_src:
-                        st.image(img_src, use_container_width=True)
-                    st.markdown(
-                        f"<span class='badge-pill'>{proj['grade_level']}</span>"
-                        f"<span class='badge-pill'>{proj['subject']}</span>"
-                        f"<span class='badge-pill'>{proj['difficulty']}</span>",
-                        unsafe_allow_html=True,
-                    )
-                    st.markdown(f"#### {proj['title']}")
-                    st.write(proj["short_brief"])
-                    inc_html = "".join(f"<span class='inc-pill'>🔒 {b}</span>" for b in proj["included_badges"])
-                    st.markdown(inc_html, unsafe_allow_html=True)
-                    st.caption(f"🛠️ Est. Hardware: **{proj['est_hardware_cost']}** | 🏆 **{proj['expo_tags']}**")
+    if sort_by == "Price: Low to High":
+        filtered.sort(key=lambda x: x["price_inr"])
+    elif sort_by == "Price: High to Low":
+        filtered.sort(key=lambda x: x["price_inr"], reverse=True)
 
-                    b1, b2 = st.columns(2)
-                    if b1.button("View Details", key=f"det_{proj['id']}", use_container_width=True):
-                        show_project_brief_modal(proj)
-                    if proj["id"] in st.session_state.cart:
-                        if b2.button("✓ In Cart (Remove)", key=f"rem_{proj['id']}", use_container_width=True):
-                            del st.session_state.cart[proj["id"]]
-                            st.rerun()
-                    else:
-                        if b2.button(f"Add ₹{proj['price_inr']:,.0f}", key=f"add_{proj['id']}", type="primary", use_container_width=True):
-                            st.session_state.cart[proj["id"]] = proj
-                            st.rerun()
+    st.caption(f"Showing **{len(filtered)}** of **{len(catalog)}** project(s)")
+
+    if not filtered:
+        with st.container(border=True):
+            st.info("No projects match your current search or filter selection. Clear one of the filters above to see all projects.")
+    else:
+        for row_start in range(0, len(filtered), 2):
+            cols = st.columns(2)
+            for offset, proj in enumerate(filtered[row_start : row_start + 2]):
+                with cols[offset]:
+                    render_project_card(proj, key_prefix="cat")
 
 # =====================================================================
 # 3. CART & UPI QR CHECKOUT
 # =====================================================================
 elif active == "Cart":
-    st.subheader("Your Cart & UPI QR Checkout")
+    st.subheader("🛒 Your Cart & Direct UPI Checkout")
+
     if not st.session_state.cart:
-        st.info("Your cart is currently empty.")
-        if st.button("Explore Projects", type="primary"):
-            switch_page("Projects")
-            st.rerun()
+        with st.container(border=True):
+            st.info("Your cart is empty right now. Browse the catalog and add one or more project blueprints.")
+            if st.button("Browse STEM Projects →", type="primary"):
+                switch_page("Projects")
+                st.rerun()
     else:
         if not st.session_state.pending_order_code:
             st.session_state.pending_order_code = f"STEM-{uuid.uuid4().hex[:6].upper()}"
@@ -280,43 +755,58 @@ elif active == "Cart":
         cart_items = list(st.session_state.cart.values())
         total_inr = sum(i["price_inr"] for i in cart_items)
 
-        left_col, right_col = st.columns([1.15, 1])
+        left_col, right_col = st.columns([1.1, 1])
+
         with left_col:
+            st.markdown("#### 1. Order Summary")
             for item in cart_items:
                 with st.container(border=True):
-                    ic1, ic2 = st.columns([4, 1])
-                    ic1.markdown(f"**{item['title']}**\n\n`₹{item['price_inr']:,.0f}` • {', '.join(item['included_badges'])}")
-                    if ic2.button("Remove", key=f"cdel_{item['id']}"):
-                        del st.session_state.cart[item["id"]]
-                        st.rerun()
-            st.metric("Total Payable", f"₹{total_inr:,.2f}")
+                    ic1, ic2 = st.columns([3.5, 1])
+                    with ic1:
+                        st.markdown(f"**{item['title']}**")
+                        st.caption(f"{item['grade_level']} • {item['subject']} • **₹{item['price_inr']:,.0f}**")
+                        st.caption("Includes: " + ", ".join(item["included_badges"]))
+                    with ic2:
+                        if st.button("Remove", key=f"cdel_{item['id']}", use_container_width=True):
+                            del st.session_state.cart[item["id"]]
+                            st.rerun()
+
+            with st.container(border=True):
+                st.metric("Total Payable Amount", f"₹{total_inr:,.2f}")
+                st.caption(f"Order Reference ID: `{order_code}`")
 
         with right_col:
-            if get_secret("upi_id", "yourupiid@okaxis") == "yourupiid@okaxis":
-                st.warning("Placeholder UPI ID active (`yourupiid@okaxis`). Update `upi_id` in `.streamlit/secrets.toml`.")
+            st.markdown("#### 2. Pay via UPI QR & Submit UTR")
+            if safe_get_secret("upi_id", "yourupiid@okaxis") == "yourupiid@okaxis":
+                st.warning("Demo UPI ID (`yourupiid@okaxis`) is active. Add your real `upi_id` in Streamlit Secrets.")
 
             qr_png, upi_uri = build_upi_qr_and_link(total_inr, order_code)
             with st.container(border=True):
-                q1, q2 = st.columns([1, 1.2])
-                q1.image(qr_png, caption=f"Order: {order_code}", width=190)
-                with q2:
-                    st.markdown(f"**Amount:** `₹{total_inr:,.2f}`\n\n**Order ID:** `{order_code}`")
-                    st.caption("Scan with GPay, PhonePe, Paytm, or BHIM.")
-                    st.link_button("Open UPI App (Mobile)", upi_uri, use_container_width=True)
+                st.markdown(
+                    f"**Scan & Pay Exact Amount:** `₹{total_inr:,.2f}`  |  **Ref:** `{order_code}`"
+                )
+                qc1, qc2, qc3 = st.columns([0.4, 1.2, 0.4])
+                with qc2:
+                    st.image(qr_png, caption=f"UPI QR • {order_code}", use_container_width=True)
+                st.link_button("📱 Tap to Pay in UPI App (Mobile)", upi_uri, use_container_width=True)
+                st.caption(
+                    "💡 After paying in GPay, PhonePe, Paytm, or BHIM, copy the **12-digit UPI Transaction ID / UTR** from your payment receipt and enter it below."
+                )
 
             with st.form("utr_submit_form"):
-                buyer_name = st.text_input("Full Name *")
-                buyer_email = st.text_input("Email Address *")
+                buyer_name = st.text_input("Your Full Name *")
+                buyer_email = st.text_input("Email Address (used to unlock your files) *")
                 buyer_phone = st.text_input("WhatsApp / Phone Number *")
-                utr_number = st.text_input("12-Digit UPI UTR / Transaction Reference *")
-                payment_note = st.text_input("Optional Note (e.g., GPay / PhonePe)")
-                if st.form_submit_button("Submit Payment UTR", type="primary", use_container_width=True):
+                utr_number = st.text_input("12-Digit UPI UTR / Reference Number *", placeholder="e.g., 435618294012")
+                payment_note = st.text_input("UPI App Used / Optional Note", placeholder="e.g., Paid via PhonePe")
+
+                if st.form_submit_button("✅ Submit Payment for Verification", type="primary", use_container_width=True):
                     clean_utr = utr_number.strip()
                     clean_email = buyer_email.strip().lower()
                     if not (buyer_name.strip() and "@" in clean_email and len(buyer_phone.strip()) >= 8):
-                        st.error("Please fill in valid name, email, and phone details.")
+                        st.error("Please fill in your full name, a valid email address, and phone number.")
                     elif not re.fullmatch(r"[A-Za-z0-9]{10,22}", clean_utr):
-                        st.error("Enter a valid 12-digit alphanumeric UPI UTR / Reference ID.")
+                        st.error("Please enter a valid 12-digit alphanumeric UPI UTR / Transaction ID.")
                     else:
                         factory = get_session_factory()
                         try:
@@ -339,45 +829,54 @@ elif active == "Cart":
                             st.session_state.last_submitted_order = (order_code, clean_email)
                             st.session_state.cart = {}
                             st.session_state.pending_order_code = None
-                            switch_page("Unlock Purchases")
+                            switch_page("Unlock")
                             st.rerun()
                         except IntegrityError:
-                            st.error("This UTR number was already submitted.")
+                            st.error("This UTR number was already submitted. Check your order status in Unlock Kit.")
 
 # =====================================================================
-# 4. UNLOCK PURCHASES — RENDERS ONLY THE MODULES PRESENT IN EACH PROJECT
+# 4. UNLOCK PURCHASES (BUYER VAULT)
 # =====================================================================
-elif active == "Unlock Purchases":
-    st.subheader("Unlock & Download Purchased Project Kits")
+elif active == "Unlock":
+    st.subheader("🔓 Unlock & Download Purchased Project Kits")
     def_code, def_email = st.session_state.get("last_submitted_order", ("", ""))
     if def_code:
-        st.success(f"Order **{def_code}** recorded! Save your Order ID (`{def_code}`) to unlock your files once verified.")
+        st.success(
+            f"Order **{def_code}** submitted! Please save your Order ID (`{def_code}`). "
+            "Once your UTR is verified, your complete files unlock below."
+        )
 
-    u1, u2, u3 = st.columns([1.5, 2, 1])
-    lookup_code = u1.text_input("Order ID", value=def_code, placeholder="STEM-XXXXXX")
-    lookup_email = u2.text_input("Registered Email", value=def_email)
-    u3.write("")
-    check_btn = u3.button("Unlock My Kit", type="primary", use_container_width=True)
+    with st.container(border=True):
+        u1, u2 = st.columns(2)
+        lookup_code = u1.text_input("Order ID", value=def_code, placeholder="e.g., STEM-A1B2C3")
+        lookup_email = u2.text_input("Registered Email Address", value=def_email, placeholder="you@example.com")
+        check_btn = st.button("🔓 Access My Unlocked Kit", type="primary", use_container_width=True)
 
     if check_btn or (lookup_code and lookup_email):
         order, unlocked_projects = fetch_unlocked_projects_for_order(lookup_code, lookup_email)
         if not order:
-            st.error("No order found for that Order ID and Email.")
+            st.error("No order found matching that Order ID and Email Address.")
         elif order.status == "PENDING":
-            st.warning(f"⏳ Order **{order.order_code}** (UTR: `{order.utr_number}`) is awaiting admin verification.")
+            st.warning(
+                f"⏳ Order **{order.order_code}** (UTR: `{order.utr_number}`, Amount: `₹{order.total_amount:,.2f}`) "
+                "is awaiting admin verification. Please refresh shortly."
+            )
         elif order.status == "REJECTED":
-            st.error(f"Order **{order.order_code}** could not be verified. Contact support with your UPI screenshot.")
+            st.error(
+                f"Order **{order.order_code}** could not be matched to a valid payment for UTR `{order.utr_number}`. "
+                "Please contact support with your payment screenshot."
+            )
         else:
-            st.success(f"✅ Payment verified! Showing unlocked deliverables for **{order.buyer_name}**.")
+            st.success(f"✅ Payment Verified! Showing {len(unlocked_projects)} unlocked project kit(s) for **{order.buyer_name}**.")
             for proj in unlocked_projects:
                 mods = proj.vault_modules or {}
                 active_keys = [k for k in MODULE_LABELS if k in mods]
 
                 with st.container(border=True):
-                    h1, h2 = st.columns([3, 1.2])
+                    h1, h2 = st.columns([2.6, 1.2])
                     h1.markdown(f"### {proj.title}")
                     h2.download_button(
-                        "⬇ Download All Files (.zip)",
+                        "⬇ Download Complete Kit (.zip)",
                         data=build_project_kit_zip(proj),
                         file_name=f"STEM_Kit_{proj.id}.zip",
                         mime="application/zip",
@@ -431,18 +930,28 @@ elif active == "Unlock Purchases":
 # 5. ADMIN CMS — VERIFY ORDERS + CREATE / EDIT / DELETE PROJECTS
 # =====================================================================
 elif active == "Admin":
-    st.subheader("Seller Admin CMS")
-    expected_pwd = get_secret("admin_password", "MyStrongStemPassword2026!")
+    expected_pwd = safe_get_secret("admin_password", "MyStrongStemPassword2026!")
 
     if not st.session_state.get("is_admin_authed"):
-        pwd = st.text_input("Admin Password", type="password")
-        if st.button("Sign In", type="primary"):
-            if hmac.compare_digest(pwd, expected_pwd):
-                st.session_state.is_admin_authed = True
-                st.rerun()
-            else:
-                st.error("Incorrect password.")
+        _, login_col, _ = st.columns([1, 1.4, 1])
+        with login_col:
+            with st.container(border=True):
+                st.subheader("⚙️ Seller Admin Sign In")
+                st.caption("Restricted to store administrator for approving UPI payments and publishing projects.")
+                pwd = st.text_input("Admin Password", type="password")
+                if st.button("Sign In to Admin CMS", type="primary", use_container_width=True):
+                    if hmac.compare_digest(pwd, expected_pwd):
+                        st.session_state.is_admin_authed = True
+                        st.rerun()
+                    else:
+                        st.error("Incorrect password.")
         st.stop()
+
+    top_a1, top_a2 = st.columns([3.5, 1])
+    top_a1.subheader("⚙️ Seller Admin CMS")
+    if top_a2.button("Lock Admin", use_container_width=True):
+        st.session_state.is_admin_authed = False
+        st.rerun()
 
     factory = get_session_factory()
     adm_orders, adm_cms = st.tabs(["1. Verify UPI Orders", "2. Add / Edit / Delete Projects"])
@@ -451,27 +960,38 @@ elif active == "Admin":
         with factory() as session:
             orders = session.query(Order).order_by(Order.created_at.desc()).all()
         if not orders:
-            st.info("No orders submitted yet.")
-        for o in orders:
-            icon = "🟡 PENDING" if o.status == "PENDING" else ("🟢 APPROVED" if o.status == "APPROVED" else "🔴 REJECTED")
-            with st.expander(f"{icon} | {o.order_code} | ₹{o.total_amount:,.0f} | UTR: {o.utr_number} | {o.buyer_name}", expanded=(o.status == "PENDING")):
-                st.write(f"**Buyer:** {o.buyer_name} (`{o.buyer_email}` | `{o.buyer_phone}`)")
-                st.write(f"**Items:** {', '.join(o.project_titles)}")
-                st.write(f"**Note:** {o.payment_note or '—'}")
-                b1, b2 = st.columns(2)
-                if b1.button("✅ Approve & Unlock", key=f"ok_{o.id}", type="primary", use_container_width=True):
-                    with factory() as session:
-                        rec = session.get(Order, o.id)
-                        rec.status = "APPROVED"
-                        session.commit()
-                    send_unlock_email_if_configured(o.buyer_email, o.buyer_name, o.order_code, o.project_titles)
-                    st.rerun()
-                if b2.button("❌ Reject UTR", key=f"no_{o.id}", use_container_width=True):
-                    with factory() as session:
-                        rec = session.get(Order, o.id)
-                        rec.status = "REJECTED"
-                        session.commit()
-                    st.rerun()
+            st.info("No customer orders submitted yet.")
+        else:
+            pending_cnt = sum(1 for o in orders if o.status == "PENDING")
+            approved_rev = sum(o.total_amount for o in orders if o.status == "APPROVED")
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Pending Verifications", str(pending_cnt))
+            m2.metric("Total Orders", str(len(orders)))
+            m3.metric("Approved Revenue", f"₹{approved_rev:,.0f}")
+
+            for o in orders:
+                icon = "🟡 PENDING" if o.status == "PENDING" else ("🟢 APPROVED" if o.status == "APPROVED" else "🔴 REJECTED")
+                with st.expander(
+                    f"{icon} | {o.order_code} | ₹{o.total_amount:,.0f} | UTR: {o.utr_number} | {o.buyer_name}",
+                    expanded=(o.status == "PENDING"),
+                ):
+                    st.write(f"**Buyer:** {o.buyer_name} (`{o.buyer_email}` | 📞 `{o.buyer_phone}`)")
+                    st.write(f"**Projects:** {', '.join(o.project_titles)}")
+                    st.write(f"**UTR Reference:** `{o.utr_number}`  |  **Note:** {o.payment_note or '—'}")
+                    b1, b2 = st.columns(2)
+                    if b1.button("✅ Approve & Unlock", key=f"ok_{o.id}", type="primary", use_container_width=True):
+                        with factory() as session:
+                            rec = session.get(Order, o.id)
+                            rec.status = "APPROVED"
+                            session.commit()
+                        send_unlock_email_if_configured(o.buyer_email, o.buyer_name, o.order_code, o.project_titles)
+                        st.rerun()
+                    if b2.button("❌ Reject UTR", key=f"no_{o.id}", use_container_width=True):
+                        with factory() as session:
+                            rec = session.get(Order, o.id)
+                            rec.status = "REJECTED"
+                            session.commit()
+                        st.rerun()
 
     with adm_cms:
         with factory() as session:
@@ -497,7 +1017,7 @@ elif active == "Admin":
 
         default_mod_keys = list(existing_mods.keys()) if editing_proj else ["bom", "manual"]
         chosen_modules = st.multiselect(
-            "Step A — Pick ONLY the deliverables included in this project (input boxes update automatically below):",
+            "Step A — Pick ONLY the deliverables included in this project (fields update automatically below):",
             options=list(MODULE_LABELS.keys()),
             default=default_mod_keys,
             format_func=lambda k: MODULE_LABELS[k],
@@ -505,58 +1025,123 @@ elif active == "Admin":
         )
 
         with st.form(f"cms_form_{fk}"):
-            st.markdown("#### Step B — Public Storefront Card (Shown Before Payment)")
+            st.markdown("#### Step B — Public Storefront Details (Visible Before Payment)")
             title = st.text_input("Project Title *", value=editing_proj.title if editing_proj else "")
-            c1, c2, c3, c4 = st.columns(4)
 
             grades = list(dict.fromkeys(GRADE_OPTIONS + ([editing_proj.grade_level] if editing_proj else [])))
             subjects = list(dict.fromkeys(SUBJECT_OPTIONS + ([editing_proj.subject] if editing_proj else [])))
 
-            grade_level = c1.selectbox("Grade Level", grades, index=grades.index(editing_proj.grade_level) if editing_proj else 0)
-            subject = c2.selectbox("Subject Category", subjects, index=subjects.index(editing_proj.subject) if editing_proj else 0)
-            difficulty = c3.selectbox("Difficulty", DIFFICULTY_OPTIONS, index=DIFFICULTY_OPTIONS.index(editing_proj.difficulty) if (editing_proj and editing_proj.difficulty in DIFFICULTY_OPTIONS) else 0)
-            price_inr = c4.number_input("Price (₹)", min_value=49.0, value=float(editing_proj.price_inr) if editing_proj else 299.0, step=50.0)
+            # 2x2 responsive layout so dropdowns never squish on laptops or phones
+            r1a, r1b = st.columns(2)
+            grade_level = r1a.selectbox(
+                "Grade Level",
+                grades,
+                index=grades.index(editing_proj.grade_level) if editing_proj else 0,
+            )
+            subject = r1b.selectbox(
+                "Subject Category",
+                subjects,
+                index=subjects.index(editing_proj.subject) if editing_proj else 0,
+            )
 
-            est_hw = st.text_input("Estimated Hardware Build Cost (or '₹0 — Software Only')", value=editing_proj.est_hardware_cost if editing_proj else "₹600 – ₹1,200")
-            expo_tags = st.text_input("Target Competitions / Expos", value=editing_proj.expo_tags if editing_proj else "Science Exhibition, Inspire MANAK, College Tech Fest")
-            short_brief = st.text_area("Public Brief Description *", value=editing_proj.short_brief if editing_proj else "")
-            thumb_file = st.file_uploader("Upload/Replace Cover Photo (Optional JPG/PNG)", type=["png", "jpg", "jpeg", "webp"])
+            r2a, r2b = st.columns(2)
+            difficulty = r2a.selectbox(
+                "Difficulty",
+                DIFFICULTY_OPTIONS,
+                index=DIFFICULTY_OPTIONS.index(editing_proj.difficulty)
+                if (editing_proj and editing_proj.difficulty in DIFFICULTY_OPTIONS)
+                else 0,
+            )
+            price_inr = r2b.number_input(
+                "Digital Blueprint Price (₹)",
+                min_value=49.0,
+                value=float(editing_proj.price_inr) if editing_proj else 299.0,
+                step=50.0,
+            )
+
+            r3a, r3b = st.columns(2)
+            est_hw = r3a.text_input(
+                "Estimated Hardware Build Cost",
+                value=editing_proj.est_hardware_cost if editing_proj else "₹600 – ₹1,200",
+            )
+            expo_tags = r3b.text_input(
+                "Target Competitions / Expos",
+                value=editing_proj.expo_tags if editing_proj else "Science Exhibition, Inspire MANAK, Tech Fest",
+            )
+
+            short_brief = st.text_area(
+                "Public Brief Description *",
+                value=editing_proj.short_brief if editing_proj else "",
+            )
+            thumb_file = st.file_uploader(
+                "Upload / Replace Cover Photo (Optional JPG/PNG)",
+                type=["png", "jpg", "jpeg", "webp"],
+            )
 
             st.divider()
-            st.markdown("#### Step C — Locked Buyer Deliverables (Only Chosen Modules Shown)")
+            st.markdown("#### Step C — Locked Buyer Deliverables (Only Selected Modules Shown)")
 
             if "bom" in chosen_modules:
                 st.markdown("**📦 Bill of Materials**")
-                bom_md = st.text_area("Parts List (Markdown table or bullet list)", value=existing_mods.get("bom", {}).get("markdown", ""))
+                bom_md = st.text_area(
+                    "Parts List (Markdown table or bullet list)",
+                    value=existing_mods.get("bom", {}).get("markdown", ""),
+                )
 
             if "manual" in chosen_modules:
                 st.markdown("**📘 Build Manual & Step-by-Step Guidance**")
-                manual_md = st.text_area("Assembly & Presentation Steps", value=existing_mods.get("manual", {}).get("markdown", ""))
+                manual_md = st.text_area(
+                    "Assembly & Presentation Steps",
+                    value=existing_mods.get("manual", {}).get("markdown", ""),
+                )
                 manual_pdf_file = st.file_uploader("Optional PDF Manual (under 2 MB)", type=["pdf"])
-                manual_pdf_url = st.text_input("Or Google Drive Share Link for Large PDF Manual / 3D STL Files", value=existing_mods.get("manual", {}).get("pdf_url", ""))
+                manual_pdf_url = st.text_input(
+                    "Or Google Drive Share Link for Large PDF Manual / 3D STL Files",
+                    value=existing_mods.get("manual", {}).get("pdf_url", ""),
+                )
 
             if "code" in chosen_modules:
                 st.markdown("**💻 Source Code**")
                 langs = ["cpp", "python", "c", "javascript"]
                 cur_lang = existing_mods.get("code", {}).get("language", "cpp")
-                code_lang = st.selectbox("Programming Language", langs, index=langs.index(cur_lang) if cur_lang in langs else 0)
-                code_src = st.text_area("Source Code", height=180, value=existing_mods.get("code", {}).get("source", ""))
-                code_repo = st.text_input("Optional GitHub / Drive Link (for multi-file software projects)", value=existing_mods.get("code", {}).get("repo_url", ""))
+                code_lang = st.selectbox(
+                    "Programming Language",
+                    langs,
+                    index=langs.index(cur_lang) if cur_lang in langs else 0,
+                )
+                code_src = st.text_area(
+                    "Source Code",
+                    height=180,
+                    value=existing_mods.get("code", {}).get("source", ""),
+                )
+                code_repo = st.text_input(
+                    "Optional GitHub / Drive Link (for multi-file software projects)",
+                    value=existing_mods.get("code", {}).get("repo_url", ""),
+                )
 
             if "circuit" in chosen_modules:
                 st.markdown("**🔌 Circuit / Mechanical Technical Diagram**")
-                circuit_file = st.file_uploader("Upload Diagram / Schematic Image (PNG/JPG)", type=["png", "jpg", "jpeg", "webp"])
-                circuit_notes = st.text_area("Pin Connections or Technical Blueprint Notes", value=existing_mods.get("circuit", {}).get("notes", ""))
+                circuit_file = st.file_uploader(
+                    "Upload Diagram / Schematic Image (PNG/JPG)",
+                    type=["png", "jpg", "jpeg", "webp"],
+                )
+                circuit_notes = st.text_area(
+                    "Pin Connections or Technical Blueprint Notes",
+                    value=existing_mods.get("circuit", {}).get("notes", ""),
+                )
 
             if "troubleshooting" in chosen_modules:
                 st.markdown("**🛠️ Troubleshooting & Viva Questions**")
-                trouble_md = st.text_area("Common Fixes & Judge Q&A Tips", value=existing_mods.get("troubleshooting", {}).get("markdown", ""))
+                trouble_md = st.text_area(
+                    "Common Fixes & Judge Q&A Tips",
+                    value=existing_mods.get("troubleshooting", {}).get("markdown", ""),
+                )
 
             if "videos" in chosen_modules:
                 st.markdown("**🎬 Reference Videos**")
                 videos_raw = st.text_area(
                     "One video per line formatted as: Video Title | https://youtu.be/...",
-                    placeholder="Working Prototype Demo | https://youtu.be/abc123\nStep-by-Step Wiring | https://youtu.be/xyz789",
+                    placeholder="Working Prototype Demo | https://youtu.be/abc123",
                     value=format_titled_links(existing_mods.get("videos", [])),
                 )
 
@@ -564,7 +1149,7 @@ elif active == "Admin":
                 st.markdown("**🔗 Articles, Websites & Datasheets**")
                 resources_raw = st.text_area(
                     "One link per line formatted as: Article or Website Name | https://...",
-                    placeholder="IEEE Reference Paper | https://...\nSensor Datasheet | https://...",
+                    placeholder="Sensor Datasheet | https://...",
                     value=format_titled_links(existing_mods.get("resources", [])),
                 )
 
