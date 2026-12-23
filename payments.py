@@ -17,7 +17,7 @@ from db import get_secret
 def build_upi_qr_and_link(amount_inr: float, order_code: str) -> tuple[bytes, str]:
     """Creates an NPCI UPI deep-link locked to the exact rupee amount and Order ID."""
     upi_id = get_secret("upi_id", "yourupiid@okaxis").strip()
-    payee_name = get_secret("payee_name", "STEM Projects Lab").strip()
+    payee_name = get_secret("payee_name", get_secret("store_name", "Projectx")).strip()
     params = {
         "pa": upi_id,
         "pn": payee_name,
@@ -30,18 +30,18 @@ def build_upi_qr_and_link(amount_inr: float, order_code: str) -> tuple[bytes, st
     qr = qrcode.QRCode(version=1, box_size=8, border=2)
     qr.add_data(upi_uri)
     qr.make(fit=True)
-    img = qr.make_image(fill_color="#0F172A", back_color="white")
+    img = qr.make_image(fill_color="#162A44", back_color="white")
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue(), upi_uri
 
 
-def encode_uploaded_image(uploaded_file, max_px: int = 1000) -> str:
-    """Compresses uploaded JPG/PNG photos into small WebP strings stored safely inside Postgres."""
+def encode_uploaded_image(uploaded_file, max_px: int = 720, quality: int = 76) -> str:
+    """Compresses uploaded JPG/PNG images into lightweight WebP strings for fast page loads."""
     img = Image.open(uploaded_file).convert("RGB")
     img.thumbnail((max_px, max_px))
     buf = io.BytesIO()
-    img.save(buf, format="WEBP", quality=80)
+    img.save(buf, format="WEBP", quality=quality)
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
     return f"data:image/webp;base64,{b64}"
 
@@ -68,20 +68,26 @@ def build_project_kit_zip(project) -> bytes:
     """Packages ONLY the deliverable modules enabled for this project into a clean .zip download."""
     mods = project.vault_modules or {}
     safe_slug = "".join(ch if ch.isalnum() else "_" for ch in project.title)[:40].strip("_")
-    ext_map = {"cpp": "ino", "python": "py", "c": "c", "javascript": "js"}
+    ext_map = {"cpp": "ino", "python": "py", "c": "c", "javascript": "js", "sql": "sql", "r": "R"}
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         if "bom" in mods:
-            zf.writestr(f"{safe_slug}/Bill_of_Materials.md", f"# Bill of Materials — {project.title}\n\n{mods['bom'].get('markdown', '')}\n")
+            zf.writestr(
+                f"{safe_slug}/Materials_and_Requirements.md",
+                f"# Materials & Requirements — {project.title}\n\n{mods['bom'].get('markdown', '')}\n",
+            )
 
         if "manual" in mods:
             man = mods["manual"]
-            extra_link = f"\n\nExternal Manual / Files Link: {man['pdf_url']}\n" if man.get("pdf_url") else ""
-            zf.writestr(f"{safe_slug}/Build_Manual.md", f"# Build Manual — {project.title}\n\n{man.get('markdown', '')}{extra_link}\n")
+            extra_link = f"\n\nExternal Files / Report Link: {man['pdf_url']}\n" if man.get("pdf_url") else ""
+            zf.writestr(
+                f"{safe_slug}/Project_Guide_and_Manual.md",
+                f"# Project Guide & Manual — {project.title}\n\n{man.get('markdown', '')}{extra_link}\n",
+            )
             if man.get("pdf_b64"):
                 pdf_bytes = decode_data_uri(man["pdf_b64"])
-                pdf_name = man.get("pdf_name") or "Manual.pdf"
+                pdf_name = man.get("pdf_name") or "Project_Manual.pdf"
                 zf.writestr(f"{safe_slug}/{pdf_name}", pdf_bytes)
 
         if "code" in mods:
@@ -93,24 +99,27 @@ def build_project_kit_zip(project) -> bytes:
 
         if "circuit" in mods:
             cir = mods["circuit"]
-            zf.writestr(f"{safe_slug}/Diagram_and_Wiring_Notes.md", f"# Technical / Circuit Notes\n\n{cir.get('notes', '')}\n")
+            zf.writestr(
+                f"{safe_slug}/Architecture_and_Diagrams.md",
+                f"# Architecture / Technical Notes\n\n{cir.get('notes', '')}\n",
+            )
             if cir.get("diagram_data", "").startswith("data:image/"):
                 zf.writestr(f"{safe_slug}/Technical_Diagram.webp", decode_data_uri(cir["diagram_data"]))
 
         if "troubleshooting" in mods:
             zf.writestr(
-                f"{safe_slug}/Troubleshooting_and_Viva.md",
-                f"# Troubleshooting & Exhibition Tips\n\n{mods['troubleshooting'].get('markdown', '')}\n",
+                f"{safe_slug}/Troubleshooting_and_Viva_QA.md",
+                f"# Troubleshooting & Viva Q&A\n\n{mods['troubleshooting'].get('markdown', '')}\n",
             )
 
         if "videos" in mods or "resources" in mods:
-            lines = [f"# Reference Videos & Articles — {project.title}\n"]
+            lines = [f"# Videos & Reference Links — {project.title}\n"]
             if "videos" in mods:
                 lines.append("## Reference Videos")
                 for v in mods["videos"]:
                     lines.append(f"- **{v['title']}**: {v['url']}")
             if "resources" in mods:
-                lines.append("\n## Articles, Websites & Extra Files")
+                lines.append("\n## Articles, Datasets & References")
                 for r in mods["resources"]:
                     lines.append(f"- **{r['title']}**: {r['url']}")
             zf.writestr(f"{safe_slug}/Videos_and_Reference_Links.md", "\n".join(lines))
@@ -124,18 +133,19 @@ def send_unlock_email_if_configured(buyer_email: str, buyer_name: str, order_cod
     if not sender or not app_pwd:
         return False
 
+    store_name = get_secret("store_name", "Projectx").strip() or "Projectx"
     msg = EmailMessage()
-    msg["Subject"] = f"Payment Verified! Your STEM Project Kit ({order_code}) is Ready"
+    msg["Subject"] = f"Payment Verified! Your {store_name} Files ({order_code}) are Ready"
     msg["From"] = sender
     msg["To"] = buyer_email
     joined = "\n".join(f"- {t}" for t in titles)
     msg.set_content(
         f"Hi {buyer_name},\n\nYour payment for Order {order_code} has been verified!\n\n"
         f"Unlocked Projects:\n{joined}\n\n"
-        f"Open the 'Unlock Kit' tab on our store and enter:\n"
+        f"Open the left menu on {store_name}, select 'Access My Projects', and enter:\n"
         f"  • Order ID: {order_code}\n  • Email: {buyer_email}\n"
-        f"(If you ever misplace your Order ID, you can also unlock using your 12-digit UPI UTR + Email.)\n\n"
-        f"Best wishes for your project exhibition!"
+        f"(If you ever misplace your Order ID, you can also access your files using your 12-digit UPI UTR + Email.)\n\n"
+        f"All the best with your project!"
     )
     try:
         with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=10) as smtp:
@@ -147,7 +157,6 @@ def send_unlock_email_if_configured(buyer_email: str, buyer_name: str, order_cod
 
 
 def _post_telegram_html(html_message: str) -> tuple[bool, str]:
-    """Sends an instant push message via Telegram Bot API without external dependencies."""
     token = get_secret("telegram_bot_token", "").strip()
     chat_id = get_secret("telegram_chat_id", "").strip()
     if not token or not chat_id:
@@ -195,14 +204,13 @@ def send_telegram_order_alert(
     discount_amount: float = 0.0,
     payment_note: str = "",
 ) -> bool:
-    """Sends an instant mobile alert to the admin when a buyer submits a new order."""
     items_escaped = ", ".join(html.escape(t) for t in project_titles)
     coupon_line = ""
     if coupon_code:
         coupon_line = f"\n🏷️ <b>Coupon:</b> <code>{html.escape(coupon_code)}</code> (-₹{discount_amount:,.2f})"
 
     note_line = f"\n📝 <b>Note:</b> {html.escape(payment_note)}" if payment_note else ""
-    status_header = "🆓 <b>FREE KIT CLAIMED</b>" if total_amount <= 0 else "🔔 <b>NEW UPI ORDER SUBMITTED</b>"
+    status_header = "🆓 <b>FREE PROJECT CLAIMED</b>" if total_amount <= 0 else "🔔 <b>NEW PROJECTX UPI ORDER</b>"
 
     msg = (
         f"{status_header}\n"
@@ -223,9 +231,8 @@ def send_telegram_order_alert(
 
 
 def send_telegram_test_alert(store_name: str) -> tuple[bool, str]:
-    """Allows the admin to verify Telegram bot configuration with one click."""
     msg = (
         f"✅ <b>{html.escape(store_name)} — Telegram Bot Connected!</b>\n"
-        f"New student orders will send instant Order ID, Amount, and tap-to-copy 12-digit UTR alerts here."
+        f"New customer orders send instant Order ID, Amount, and tap-to-copy 12-digit UTR alerts here."
     )
     return _post_telegram_html(msg)
