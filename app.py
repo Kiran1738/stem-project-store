@@ -14,6 +14,33 @@ from PIL import Image, ImageChops
 import streamlit as st
 from sqlalchemy.exc import IntegrityError
 
+import importlib
+import inspect as _py_inspect
+import db as _db_mod
+import payments as _payments_mod
+
+_REQUIRED_DB_NAMES = (
+    "IST", "MODULE_LABELS", "Coupon", "Order", "Project",
+    "clear_catalog_cache", "evaluate_coupon", "fetch_live_projects_by_ids",
+    "fetch_public_catalog", "fetch_unlocked_projects_for_order",
+    "get_secret", "get_session_factory", "search_and_filter_catalog",
+)
+if not all(hasattr(_db_mod, name) for name in _REQUIRED_DB_NAMES):
+    _db_mod = importlib.reload(_db_mod)
+    _missing = [name for name in _REQUIRED_DB_NAMES if not hasattr(_db_mod, name)]
+    if _missing:
+        st.error(
+            f"`db.py` on GitHub is still on an older version (missing: {', '.join(_missing)}). "
+            "Please commit the updated `db.py` file in your repository."
+        )
+        st.stop()
+
+if (
+    not hasattr(_payments_mod, "send_telegram_order_alert")
+    or "has_screenshot" not in _py_inspect.signature(_payments_mod.send_telegram_order_alert).parameters
+):
+    _payments_mod = importlib.reload(_payments_mod)
+
 from db import (
     IST,
     MODULE_LABELS,
@@ -39,7 +66,6 @@ from payments import (
     send_telegram_test_alert,
     send_unlock_email_if_configured,
 )
-
 # Brand configuration
 STORE_NAME = get_secret("store_name", "Projectx").strip() or "Projectx"
 STORE_TAGLINE = (
