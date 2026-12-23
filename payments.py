@@ -1,7 +1,11 @@
 import base64
+import html
 import io
+import json
 import smtplib
+import urllib.error
 import urllib.parse
+import urllib.request
 import zipfile
 from email.message import EmailMessage
 import qrcode
@@ -128,8 +132,10 @@ def send_unlock_email_if_configured(buyer_email: str, buyer_name: str, order_cod
     msg.set_content(
         f"Hi {buyer_name},\n\nYour payment for Order {order_code} has been verified!\n\n"
         f"Unlocked Projects:\n{joined}\n\n"
-        f"Open the 'Unlock Purchases' tab on our store and enter:\n"
-        f"  • Order ID: {order_code}\n  • Email: {buyer_email}\n\nBest wishes for your project exhibition!"
+        f"Open the 'Unlock Kit' tab on our store and enter:\n"
+        f"  • Order ID: {order_code}\n  • Email: {buyer_email}\n"
+        f"(If you ever misplace your Order ID, you can also unlock using your 12-digit UPI UTR + Email.)\n\n"
+        f"Best wishes for your project exhibition!"
     )
     try:
         with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=10) as smtp:
@@ -138,3 +144,88 @@ def send_unlock_email_if_configured(buyer_email: str, buyer_name: str, order_cod
         return True
     except Exception:
         return False
+
+
+def _post_telegram_html(html_message: str) -> tuple[bool, str]:
+    """Sends an instant push message via Telegram Bot API without external dependencies."""
+    token = get_secret("telegram_bot_token", "").strip()
+    chat_id = get_secret("telegram_chat_id", "").strip()
+    if not token or not chat_id:
+        return False, "telegram_bot_token or telegram_chat_id is not set in Streamlit Secrets."
+
+    api_url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = json.dumps({
+        "chat_id": chat_id,
+        "text": html_message,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        api_url,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            if body.get("ok"):
+                return True, "Alert delivered to Telegram."
+            return False, str(body.get("description", "Unexpected Telegram API response."))
+    except urllib.error.HTTPError as http_err:
+        try:
+            err_body = json.loads(http_err.read().decode("utf-8"))
+            return False, str(err_body.get("description", http_err))
+        except Exception:
+            return False, str(http_err)
+    except Exception as exc:
+        return False, str(exc)
+
+
+def send_telegram_order_alert(
+    order_code: str,
+    buyer_name: str,
+    buyer_email: str,
+    buyer_phone: str,
+    project_titles: list[str],
+    total_amount: float,
+    utr_number: str,
+    coupon_code: str = "",
+    discount_amount: float = 0.0,
+    payment_note: str = "",
+) -> bool:
+    """Sends an instant mobile alert to the admin when a buyer submits a new order."""
+    items_escaped = ", ".join(html.escape(t) for t in project_titles)
+    coupon_line = ""
+    if coupon_code:
+        coupon_line = f"\n🏷️ <b>Coupon:</b> <code>{html.escape(coupon_code)}</code> (-₹{discount_amount:,.2f})"
+
+    note_line = f"\n📝 <b>Note:</b> {html.escape(payment_note)}" if payment_note else ""
+    status_header = "🆓 <b>FREE KIT CLAIMED</b>" if total_amount <= 0 else "🔔 <b>NEW UPI ORDER SUBMITTED</b>"
+
+    msg = (
+        f"{status_header}\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"🆔 <b>Order ID:</b> <code>{html.escape(order_code)}</code>\n"
+        f"👤 <b>Buyer:</b> {html.escape(buyer_name)}\n"
+        f"📧 <b>Email:</b> {html.escape(buyer_email)}\n"
+        f"📞 <b>Phone:</b> {html.escape(buyer_phone)}\n"
+        f"📦 <b>Projects:</b> {items_escaped}\n"
+        f"💰 <b>Payable Amount:</b> <b>₹{total_amount:,.2f}</b>{coupon_line}\n"
+        f"🔢 <b>12-Digit UTR:</b> <code>{html.escape(utr_number)}</code>"
+        f"{note_line}\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"Tap UTR above to copy and verify in your UPI app."
+    )
+    ok, _ = _post_telegram_html(msg)
+    return ok
+
+
+def send_telegram_test_alert(store_name: str) -> tuple[bool, str]:
+    """Allows the admin to verify Telegram bot configuration with one click."""
+    msg = (
+        f"✅ <b>{html.escape(store_name)} — Telegram Bot Connected!</b>\n"
+        f"New student orders will send instant Order ID, Amount, and tap-to-copy 12-digit UTR alerts here."
+    )
+    return _post_telegram_html(msg)
