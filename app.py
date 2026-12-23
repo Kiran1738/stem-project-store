@@ -1,4 +1,5 @@
 import base64
+from contextlib import contextmanager
 import csv
 import datetime as dt
 import functools
@@ -39,7 +40,7 @@ from payments import (
     send_unlock_email_if_configured,
 )
 
-# Brand configuration (can also be customized in Streamlit Secrets via store_name / store_tagline)
+# Brand configuration
 STORE_NAME = get_secret("store_name", "Projectx").strip() or "Projectx"
 STORE_TAGLINE = (
     get_secret("store_tagline", "Ready-to-Build Projects, Reports & Blueprints Across Every Domain").strip()
@@ -52,7 +53,6 @@ MAX_LOGIN_ATTEMPTS = 5
 LOCKOUT_SECONDS = 60
 CARDS_PER_PAGE = 12
 
-# All-domain academic & audience levels
 GRADE_OPTIONS = [
     "School (Classes 6–10)",
     "Senior Secondary (Classes 11–12)",
@@ -62,7 +62,6 @@ GRADE_OPTIONS = [
     "Open / Competition & Portfolio",
 ]
 
-# All-domain project categories
 SUBJECT_OPTIONS = [
     "Software, Web & App Development",
     "AI, Data Science & Machine Learning",
@@ -100,8 +99,8 @@ SUBJECT_VISUALS = {
 
 
 @functools.lru_cache(maxsize=1)
-def load_brand_assets() -> tuple[str, Image.Image | str]:
-    """Loads logo.png from the repo, auto-trims white padding, and extracts the owl favicon."""
+def load_brand_assets() -> tuple[str, str, Image.Image | str]:
+    """Loads logo.png from the repo, auto-trims white padding, and extracts the owl icon."""
     base_dir = Path(__file__).resolve().parent
     candidates = [
         base_dir / "logo.png",
@@ -113,7 +112,7 @@ def load_brand_assets() -> tuple[str, Image.Image | str]:
     ]
     logo_path = next((p for p in candidates if p.is_file()), None)
     if not logo_path:
-        return "", "🦉"
+        return "", "", "🦉"
 
     try:
         raw_img = Image.open(logo_path).convert("RGBA")
@@ -136,7 +135,6 @@ def load_brand_assets() -> tuple[str, Image.Image | str]:
             trimmed = composited
             trimmed_mask = mask
 
-        # Isolate the owl mark on the left side of the lockup for the browser favicon
         tw, th = trimmed.size
         seen_ink = False
         split_x = None
@@ -159,7 +157,10 @@ def load_brand_assets() -> tuple[str, Image.Image | str]:
         )
         sq_icon.thumbnail((128, 128), Image.Resampling.LANCZOS)
 
-        # Resize horizontal lockup to crisp 2x Retina height for header & sidebar
+        icon_buf = io.BytesIO()
+        sq_icon.save(icon_buf, format="PNG", optimize=True)
+        owl_b64 = f"data:image/png;base64,{base64.b64encode(icon_buf.getvalue()).decode('utf-8')}"
+
         target_h = 96
         if trimmed.height > target_h:
             ratio = target_h / float(trimmed.height)
@@ -169,13 +170,44 @@ def load_brand_assets() -> tuple[str, Image.Image | str]:
             )
         buf = io.BytesIO()
         trimmed.save(buf, format="PNG", optimize=True)
-        b64_str = base64.b64encode(buf.getvalue()).decode("utf-8")
-        return f"data:image/png;base64,{b64_str}", sq_icon
+        lockup_b64 = f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}"
+        return lockup_b64, owl_b64, sq_icon
     except Exception:
-        return "", "🦉"
+        return "", "", "🦉"
 
 
-BRAND_LOGO_URI, BRAND_FAVICON = load_brand_assets()
+BRAND_LOGO_URI, BRAND_OWL_URI, BRAND_FAVICON = load_brand_assets()
+
+
+@contextmanager
+def projectx_loader(title: str, subtitle: str = "Syncing schematics, codebases & project deliverables..."):
+    """Renders an aesthetic Projectx blueprint loader card during database/vault operations."""
+    slot = st.empty()
+    emblem = (
+        f'<img src="{BRAND_OWL_URI}" class="px-loader-owl" alt="owl" />'
+        if BRAND_OWL_URI
+        else '<span style="font-size:1.45rem;">🦉</span>'
+    )
+    slot.markdown(
+        f"""
+        <div class="px-inline-loader">
+            <div class="px-loader-ring-wrap">
+                <div class="px-loader-ring"></div>
+                <div class="px-loader-center">{emblem}</div>
+            </div>
+            <div style="flex:1;">
+                <div class="px-loader-title">{html.escape(title)}</div>
+                <div class="px-loader-sub">{html.escape(subtitle)}</div>
+                <div class="px-shimmer-track"><div class="px-shimmer-fill"></div></div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    try:
+        yield
+    finally:
+        slot.empty()
 
 
 def format_price(price: float) -> str:
@@ -194,7 +226,6 @@ def format_ist_timestamp(utc_dt: dt.datetime | None) -> str:
 
 
 def is_secret_admin_url() -> bool:
-    """Checks if the visitor used the private ?admin=... query parameter."""
     custom_key = get_secret("admin_route_key", "").strip()
     param_val = str(st.query_params.get("admin", "")).strip()
     if custom_key:
@@ -216,9 +247,11 @@ def build_orders_csv_bytes(orders_list: list[Order]) -> bytes:
         "Projects Purchased",
         "Coupon Code",
         "Discount (INR)",
-        "Final Amount Paid (INR)",
+        "Expected / Paid Amount (INR)",
         "12-Digit UTR / Reference",
-        "Payment Note",
+        "Screenshot Attached",
+        "Buyer Note",
+        "Admin Verification Remark",
     ])
     for o in orders_list:
         writer.writerow([
@@ -233,7 +266,9 @@ def build_orders_csv_bytes(orders_list: list[Order]) -> bytes:
             f"{float(o.discount_amount or 0.0):.2f}",
             f"{float(o.total_amount or 0.0):.2f}",
             o.utr_number,
+            "Yes" if o.payment_screenshot else "No",
             o.payment_note or "",
+            o.admin_remark or "",
         ])
     return buf.getvalue().encode("utf-8")
 
@@ -259,7 +294,212 @@ st.markdown(
         max-width: 1220px !important;
     }
 
-    /* 2. Top-left collapsed Left Menu button styled in Projectx Navy & Gold */
+    /* 2. Aesthetic Projectx Blueprint Splash Overlay (First Visit per Session) */
+    @keyframes pxSplashDismiss {
+        0%   { opacity: 1; visibility: visible; }
+        74%  { opacity: 1; visibility: visible; transform: scale(1); }
+        100% { opacity: 0; visibility: hidden; transform: scale(1.015); pointer-events: none; }
+    }
+    @keyframes pxOrbitSpin {
+        0%   { transform: rotate(0deg); }
+        100% { transform: rotate(360deg); }
+    }
+    @keyframes pxOrbitReverse {
+        0%   { transform: rotate(360deg); }
+        100% { transform: rotate(0deg); }
+    }
+    @keyframes pxProgressSweep {
+        0%   { width: 8%; }
+        55%  { width: 76%; }
+        100% { width: 100%; }
+    }
+    @keyframes pxShimmerSlide {
+        0%   { transform: translateX(-100%); }
+        100% { transform: translateX(220%); }
+    }
+    @keyframes pxCardFadeUp {
+        from { opacity: 0; transform: translateY(8px); }
+        to   { opacity: 1; transform: translateY(0); }
+    }
+
+    .px-splash-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 999999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background-color: #0E1B2E;
+        background-image:
+            radial-gradient(circle at 50% 42%, rgba(36, 64, 107, 0.55) 0%, rgba(14, 27, 46, 0.96) 72%),
+            linear-gradient(rgba(184, 151, 71, 0.08) 1px, transparent 1px),
+            linear-gradient(90deg, rgba(184, 151, 71, 0.08) 1px, transparent 1px);
+        background-size: 100% 100%, 34px 34px, 34px 34px;
+        animation: pxSplashDismiss 1.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        pointer-events: none;
+    }
+    .px-splash-card {
+        background: rgba(22, 42, 68, 0.86);
+        backdrop-filter: blur(12px);
+        border: 1px solid rgba(184, 151, 71, 0.42);
+        border-radius: 22px;
+        padding: 2rem 2.3rem;
+        text-align: center;
+        max-width: 410px;
+        width: 88%;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    .px-orbital-stage {
+        position: relative;
+        width: 88px;
+        height: 88px;
+        margin: 0 auto 1.05rem auto;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+    .px-ring-outer {
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        border: 2.5px dashed rgba(226, 192, 110, 0.7);
+        animation: pxOrbitSpin 4.5s linear infinite;
+    }
+    .px-ring-inner {
+        position: absolute;
+        inset: 9px;
+        border-radius: 50%;
+        border: 2.5px solid transparent;
+        border-top-color: #E2C06E;
+        border-right-color: #60A5FA;
+        animation: pxOrbitReverse 1.3s linear infinite;
+    }
+    .px-owl-badge {
+        width: 52px;
+        height: 52px;
+        border-radius: 50%;
+        background: #FFFFFF;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+        overflow: hidden;
+    }
+    .px-owl-badge img {
+        width: 42px;
+        height: 42px;
+        object-fit: contain;
+    }
+    .px-splash-title {
+        color: #FFFFFF;
+        font-size: 1.35rem;
+        font-weight: 800;
+        letter-spacing: 0.02em;
+        margin: 0 0 0.3rem 0;
+    }
+    .px-splash-sub {
+        color: #CBD5E1;
+        font-size: 0.83rem;
+        margin: 0 0 1rem 0;
+    }
+    .px-splash-bar-bg {
+        height: 6px;
+        width: 100%;
+        background: rgba(255, 255, 255, 0.12);
+        border-radius: 999px;
+        overflow: hidden;
+        margin-bottom: 0.65rem;
+    }
+    .px-splash-bar-fill {
+        height: 100%;
+        background: linear-gradient(90deg, #B89747 0%, #FDE68A 50%, #38BDF8 100%);
+        border-radius: 999px;
+        animation: pxProgressSweep 1.15s ease-out forwards;
+    }
+    .px-splash-tags {
+        display: flex;
+        justify-content: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        font-size: 0.71rem;
+        color: #FDE68A;
+        font-weight: 600;
+    }
+
+    /* 3. Inline Projectx Action Loader (Checkout & Vault Decryption) */
+    .px-inline-loader {
+        display: flex;
+        align-items: center;
+        gap: 1rem;
+        background: linear-gradient(135deg, #102038 0%, #182B49 100%);
+        border: 1px solid rgba(184, 151, 71, 0.48);
+        border-radius: 14px;
+        padding: 1rem 1.2rem;
+        margin: 0.65rem 0;
+        color: #FFFFFF;
+        box-shadow: 0 8px 20px rgba(22, 42, 68, 0.16);
+    }
+    .px-loader-ring-wrap {
+        position: relative;
+        width: 50px;
+        height: 50px;
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+    .px-loader-ring {
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        border: 2.5px solid rgba(255, 255, 255, 0.14);
+        border-top-color: #E2C06E;
+        border-right-color: #38BDF8;
+        animation: pxOrbitSpin 0.95s linear infinite;
+    }
+    .px-loader-center {
+        width: 34px;
+        height: 34px;
+        border-radius: 50%;
+        background: #FFFFFF;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+    }
+    .px-loader-owl {
+        width: 28px;
+        height: 28px;
+        object-fit: contain;
+    }
+    .px-loader-title {
+        font-size: 0.95rem;
+        font-weight: 700;
+        color: #FFFFFF;
+        margin-bottom: 2px;
+    }
+    .px-loader-sub {
+        font-size: 0.78rem;
+        color: #CBD5E1;
+        margin-bottom: 7px;
+    }
+    .px-shimmer-track {
+        height: 5px;
+        width: 100%;
+        background: rgba(255, 255, 255, 0.14);
+        border-radius: 999px;
+        overflow: hidden;
+        position: relative;
+    }
+    .px-shimmer-fill {
+        width: 45%;
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, transparent, #E2C06E, #38BDF8, transparent);
+        animation: pxShimmerSlide 1.1s infinite linear;
+    }
+
+    /* 4. Top-left collapsed Left Menu button styled in Projectx Navy & Gold */
     [data-testid="stExpandSidebarButton"],
     [data-testid="stSidebarCollapsedControl"] button,
     [data-testid="collapsedControl"] button {
@@ -296,7 +536,7 @@ st.markdown(
         color: #FFFFFF;
     }
 
-    /* 3. Left Slide-Out Sidebar Styling */
+    /* 5. Left Slide-Out Sidebar Styling */
     [data-testid="stSidebar"] {
         background-color: #FFFFFF !important;
         border-right: 1px solid #E2E8F0 !important;
@@ -322,20 +562,10 @@ st.markdown(
         display: block;
         margin-bottom: 6px;
     }
-    .sidebar-brand-title {
-        font-size: 1.2rem;
-        font-weight: 800;
-        color: #162A44;
-        margin: 0;
-    }
-    .sidebar-brand-sub {
-        font-size: 0.76rem;
-        color: #64748B;
-        margin: 2px 0 0 0;
-        line-height: 1.35;
-    }
+    .sidebar-brand-title { font-size: 1.2rem; font-weight: 800; color: #162A44; margin: 0; }
+    .sidebar-brand-sub { font-size: 0.76rem; color: #64748B; margin: 2px 0 0 0; line-height: 1.35; }
 
-    /* 4. Compact Top Brand Strip with Crisp Projectx Lockup */
+    /* 6. Compact Top Brand Strip */
     .brand-bar {
         display: flex;
         align-items: center;
@@ -349,24 +579,9 @@ st.markdown(
         margin-bottom: 1rem;
         box-shadow: 0 1px 3px rgba(22, 42, 68, 0.05);
     }
-    .brand-left {
-        display: flex;
-        align-items: center;
-        gap: 0.8rem;
-        flex-wrap: wrap;
-    }
-    .brand-logo-lockup {
-        height: 40px;
-        width: auto;
-        object-fit: contain;
-        display: block;
-    }
-    .brand-divider {
-        width: 1px;
-        height: 24px;
-        background: #CBD5E1;
-        display: inline-block;
-    }
+    .brand-left { display: flex; align-items: center; gap: 0.8rem; flex-wrap: wrap; }
+    .brand-logo-lockup { height: 40px; width: auto; object-fit: contain; display: block; }
+    .brand-divider { width: 1px; height: 24px; background: #CBD5E1; display: inline-block; }
     .brand-logo-fallback {
         width: 38px; height: 38px; border-radius: 10px;
         background: linear-gradient(135deg, #162A44, #243E66);
@@ -381,12 +596,24 @@ st.markdown(
         font-weight: 600; font-size: 0.78rem; padding: 5px 12px; border-radius: 999px;
     }
 
-    /* 5. Hero & Cards Styled in Projectx Navy & Owl Gold */
+    /* 7. Hero & Smooth Animated Cards */
+    div[data-testid="stVerticalBlockBorderWrapper"] {
+        transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+        animation: pxCardFadeUp 0.26s ease-out;
+    }
+    div[data-testid="stVerticalBlockBorderWrapper"]:hover {
+        border-color: rgba(184, 151, 71, 0.55) !important;
+        box-shadow: 0 6px 18px rgba(22, 42, 68, 0.08);
+    }
+
     .hero-box {
-        background: linear-gradient(135deg, #0F1D31 0%, #182B49 60%, #24406B 100%);
+        background-color: #142642;
+        background-image:
+            radial-gradient(circle at 85% 20%, rgba(184, 151, 71, 0.20) 0%, transparent 45%),
+            linear-gradient(135deg, #0F1D31 0%, #182B49 60%, #24406B 100%);
         color: #FFFFFF; padding: 1.95rem 2rem; border-radius: 18px; margin-bottom: 1rem;
         box-shadow: 0 8px 24px rgba(22, 42, 68, 0.14);
-        border: 1px solid rgba(184, 151, 71, 0.25);
+        border: 1px solid rgba(184, 151, 71, 0.28);
     }
     .hero-kicker {
         display: inline-block;
@@ -406,7 +633,7 @@ st.markdown(
     }
     .hero-chips { display: flex; flex-wrap: wrap; gap: 8px; }
     .hero-chip {
-        background: rgba(15, 29, 49, 0.5); border: 1px solid rgba(255, 255, 255, 0.18);
+        background: rgba(15, 29, 49, 0.52); border: 1px solid rgba(255, 255, 255, 0.18);
         color: #F8FAFC; font-size: 0.79rem; padding: 4px 11px; border-radius: 8px;
     }
 
@@ -450,6 +677,16 @@ st.markdown(
         display: inline-block; background: #FEF9E7; color: #926F25; border: 1px solid #F3E0B0;
         font-weight: 800; font-size: 0.76rem; padding: 3px 9px; border-radius: 999px; margin-bottom: 0.35rem;
     }
+    .exact-pay-guard {
+        background: #FEF9E7;
+        border: 1px solid #F3E0B0;
+        color: #785A1A;
+        border-radius: 10px;
+        padding: 8px 11px;
+        font-size: 0.8rem;
+        font-weight: 600;
+        margin-top: 0.45rem;
+    }
 
     [data-testid="stImage"] img { border-radius: 10px; }
 
@@ -470,6 +707,35 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+# First-visit Projectx Blueprint Splash Overlay (pure CSS auto-dissolve, zero server latency)
+if not st.session_state.get("px_splash_rendered"):
+    st.session_state.px_splash_rendered = True
+    owl_splash_html = (
+        f'<img src="{BRAND_OWL_URI}" alt="{html.escape(STORE_NAME)}" />'
+        if BRAND_OWL_URI
+        else '<span style="font-size:1.8rem;">🦉</span>'
+    )
+    st.markdown(
+        f"""
+        <div class="px-splash-overlay">
+            <div class="px-splash-card">
+                <div class="px-orbital-stage">
+                    <div class="px-ring-outer"></div>
+                    <div class="px-ring-inner"></div>
+                    <div class="px-owl-badge">{owl_splash_html}</div>
+                </div>
+                <p class="px-splash-title">{html.escape(STORE_NAME)} Workspace</p>
+                <p class="px-splash-sub">Indexing Blueprints, Source Code, Schematics &amp; Reports...</p>
+                <div class="px-splash-bar-bg"><div class="px-splash-bar-fill"></div></div>
+                <div class="px-splash-tags">
+                    <span>⚙️ Engineering</span> • <span>💻 Software &amp; AI</span> • <span>📊 MBA &amp; Research</span>
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
 # Session state initialization
 if "cart" not in st.session_state:
     st.session_state.cart = {}
@@ -482,7 +748,6 @@ if "applied_coupon_code" not in st.session_state:
 if "catalog_page_idx" not in st.session_state:
     st.session_state.catalog_page_idx = 0
 
-# Normalize any legacy session route names cleanly to "Access"
 if st.session_state.active_page in {"Downloads", "Unlock"}:
     st.session_state.active_page = "Access"
 
@@ -492,7 +757,6 @@ def switch_page(page_key: str):
 
 
 def logout_admin(redirect_home: bool = True):
-    """Logs out of Admin, clears any ?admin=... query param, and hides Admin."""
     st.session_state.is_admin_authed = False
     st.session_state.pop("admin_last_active", None)
     st.session_state.pop("_admin_url_routed", None)
@@ -502,7 +766,6 @@ def logout_admin(redirect_home: bool = True):
         switch_page("Home")
 
 
-# Enforce 10-minute admin inactivity timeout
 if st.session_state.get("is_admin_authed"):
     last_active = st.session_state.get("admin_last_active", time.time())
     if time.time() - last_active > ADMIN_TIMEOUT_SECONDS:
@@ -514,7 +777,6 @@ if st.session_state.get("is_admin_authed"):
     else:
         st.session_state.admin_last_active = time.time()
 
-# Secret URL detection: only reveal Admin when triggered via secret URL or active admin session
 url_triggers_admin = is_secret_admin_url()
 admin_visible = bool(st.session_state.get("is_admin_authed") or url_triggers_admin)
 
@@ -554,7 +816,6 @@ def diff_badge_class(difficulty: str) -> str:
 
 
 def render_brand_left_html() -> str:
-    """Renders the trimmed Projectx logo lockup if logo.png is present, else clean fallback."""
     if BRAND_LOGO_URI:
         return (
             f'<div class="brand-left">'
@@ -579,7 +840,6 @@ if st.session_state.pop("_admin_logged_out_toast", False):
 if st.session_state.pop("_admin_expired_notice", False):
     st.warning("Session timed out after 10 minutes of inactivity.")
 
-# Fast in-memory cached catalog load
 catalog = fetch_public_catalog()
 catalog_by_id = {p["id"]: p for p in catalog}
 
@@ -652,8 +912,8 @@ with st.sidebar:
 
     st.divider()
     st.caption(
-        f"💡 **{html.escape(STORE_NAME)}:** Browse projects across any domain, pay via direct UPI QR, "
-        "and open your complete files in **Access My Projects**."
+        f"💡 **{html.escape(STORE_NAME)}:** Browse projects across any domain, pay the exact amount via UPI QR, "
+        "and open your verified deliverables in **Access My Projects**."
     )
 
 # =====================================================================
@@ -831,7 +1091,7 @@ if active == "Home":
             <div class="hero-chips">
                 <span class="hero-chip">💻 Tech, Business, Science &amp; Arts</span>
                 <span class="hero-chip">🎓 School to Postgraduate</span>
-                <span class="hero-chip">⚡ Direct UPI QR Checkout</span>
+                <span class="hero-chip">⚡ Verified UPI QR Checkout</span>
             </div>
         </div>
         """,
@@ -887,13 +1147,13 @@ if active == "Home":
     with s2:
         with st.container(border=True):
             st.markdown("<span class='step-num'>STEP 02</span>", unsafe_allow_html=True)
-            st.markdown("**Scan Exact-Amount UPI QR**")
-            st.caption("Apply any promo coupon, pay via GPay/PhonePe/Paytm, and submit your 12-digit UPI UTR.")
+            st.markdown("**Pay Exact Amount via UPI QR**")
+            st.caption("Scan the exact-amount UPI QR, optionally attach your payment screenshot, and submit your 12-digit UTR.")
     with s3:
         with st.container(border=True):
             st.markdown("<span class='step-num'>STEP 03</span>", unsafe_allow_html=True)
             st.markdown("**Open Access My Projects**")
-            st.caption("View and download your full guides, code, diagrams, reports, videos, and viva Q&A anytime.")
+            st.caption("Once amount & UTR verification succeeds, download your complete guides, code, diagrams, and videos.")
 
     if catalog:
         st.markdown("#### Latest Featured Projects")
@@ -993,7 +1253,7 @@ elif active == "Projects":
     render_fast_catalog_explorer()
 
 # =====================================================================
-# 3. CART & HARDENED SERVER-SIDE CHECKOUT WITH ADMIN COUPONS
+# 3. CART & HARDENED CHECKOUT (EXACT-AMOUNT GUARD + SCREENSHOT UPLOAD)
 # =====================================================================
 elif active == "Cart":
     st.subheader("🛒 Your Cart & Direct UPI Checkout")
@@ -1099,121 +1359,20 @@ elif active == "Cart":
                         if not (buyer_name.strip() and "@" in clean_email and len(buyer_phone.strip()) >= 8):
                             st.error("Please fill in your full name, a valid email address, and phone number.")
                         else:
-                            requested_ids = [i["id"] for i in cart_items]
-                            factory = get_session_factory()
-                            with factory() as session:
-                                db_projs = session.query(Project).filter(Project.id.in_(requested_ids)).all()
-                                if len(db_projs) != len(requested_ids):
-                                    clear_catalog_cache()
-                                    st.error("One of the items in your cart was updated. Refreshing...")
-                                    st.rerun()
-
-                                srv_sub = round(sum(float(p.price_inr) for p in db_projs), 2)
-                                srv_disc = 0.0
-                                used_code = ""
-                                if active_coupon_code and srv_sub > 0:
-                                    c_chk = evaluate_coupon(active_coupon_code, srv_sub, session=session)
-                                    if not c_chk["valid"]:
-                                        st.error(c_chk["message"])
-                                        st.session_state.applied_coupon_code = ""
-                                        st.stop()
-                                    srv_disc = c_chk["discount"]
-                                    used_code = c_chk["code"]
-                                    c_obj = session.get(Coupon, c_chk["coupon_id"])
-                                    if c_obj:
-                                        c_obj.used_count = int(c_obj.used_count or 0) + 1
-
-                                srv_final = round(max(0.0, srv_sub - srv_disc), 2)
-                                if srv_final > 0.0:
-                                    clear_catalog_cache()
-                                    st.warning("Cart price updated on server. Please review the new total.")
-                                    st.rerun()
-
-                                titles_list = [p.title for p in db_projs]
-                                free_utr = f"FREE-{order_code}"
-                                session.add(
-                                    Order(
-                                        order_code=order_code,
-                                        buyer_name=buyer_name.strip(),
-                                        buyer_email=clean_email,
-                                        buyer_phone=buyer_phone.strip(),
-                                        project_ids=[p.id for p in db_projs],
-                                        project_titles=titles_list,
-                                        total_amount=0.0,
-                                        coupon_code=used_code,
-                                        discount_amount=srv_disc,
-                                        utr_number=free_utr,
-                                        payment_note="Free Project Claim" + (f" ({used_code})" if used_code else ""),
-                                        status="APPROVED",
-                                    )
-                                )
-                                session.commit()
-
-                            send_telegram_order_alert(
-                                order_code=order_code,
-                                buyer_name=buyer_name.strip(),
-                                buyer_email=clean_email,
-                                buyer_phone=buyer_phone.strip(),
-                                project_titles=titles_list,
-                                total_amount=0.0,
-                                utr_number=free_utr,
-                                coupon_code=used_code,
-                                discount_amount=srv_disc,
-                                payment_note="Auto-approved Free Order",
-                            )
-                            st.session_state.last_submitted_order = (order_code, clean_email)
-                            st.session_state.cart = {}
-                            st.session_state.applied_coupon_code = ""
-                            st.session_state.pending_order_code = None
-                            switch_page("Access")
-                            st.rerun()
-            else:
-                st.markdown("#### 2. Pay via UPI QR & Submit UTR")
-                if get_secret("upi_id", "yourupiid@okaxis") == "yourupiid@okaxis":
-                    st.warning("Demo UPI ID (`yourupiid@okaxis`) is active. Add your real `upi_id` in Streamlit Secrets.")
-
-                qr_png, upi_uri = build_upi_qr_and_link(final_inr, order_code)
-                with st.container(border=True):
-                    st.markdown(
-                        f"**Scan & Pay Exact Amount:** `₹{final_inr:,.2f}`  |  **Ref:** `{order_code}`"
-                    )
-                    qc1, qc2, qc3 = st.columns([0.4, 1.2, 0.4])
-                    with qc2:
-                        st.image(qr_png, caption=f"UPI QR • {order_code}", use_container_width=True)
-                    st.link_button("📱 Tap to Pay in UPI App (Mobile)", upi_uri, use_container_width=True)
-                    st.caption(
-                        "💡 After paying in GPay, PhonePe, Paytm, or BHIM, copy the **12-digit UPI Transaction ID / UTR** from your receipt and submit it below."
-                    )
-
-                with st.form("utr_submit_form"):
-                    buyer_name = st.text_input("Your Full Name *")
-                    buyer_email = st.text_input("Email Address (used in Access My Projects) *")
-                    buyer_phone = st.text_input("WhatsApp / Phone Number *")
-                    utr_number = st.text_input("12-Digit UPI UTR / Reference Number *", placeholder="e.g., 435618294012")
-                    payment_note = st.text_input("UPI App Used / Optional Note", placeholder="e.g., Paid via PhonePe")
-
-                    if st.form_submit_button("✅ Submit Payment for Verification", type="primary", use_container_width=True):
-                        clean_utr = utr_number.strip()
-                        clean_email = buyer_email.strip().lower()
-                        if not (buyer_name.strip() and "@" in clean_email and len(buyer_phone.strip()) >= 8):
-                            st.error("Please fill in your full name, a valid email address, and phone number.")
-                        elif not re.fullmatch(r"[A-Za-z0-9]{10,22}", clean_utr):
-                            st.error("Please enter a valid 12-digit alphanumeric UPI UTR / Transaction ID.")
-                        else:
-                            requested_ids = [i["id"] for i in cart_items]
-                            factory = get_session_factory()
-                            try:
+                            with projectx_loader("Preparing Your Free Projectx Package..."):
+                                requested_ids = [i["id"] for i in cart_items]
+                                factory = get_session_factory()
                                 with factory() as session:
                                     db_projs = session.query(Project).filter(Project.id.in_(requested_ids)).all()
                                     if len(db_projs) != len(requested_ids):
                                         clear_catalog_cache()
-                                        st.error("A project in your cart was updated. Refreshing cart...")
+                                        st.error("One of the items in your cart was updated. Refreshing...")
                                         st.rerun()
 
                                     srv_sub = round(sum(float(p.price_inr) for p in db_projs), 2)
                                     srv_disc = 0.0
                                     used_code = ""
-                                    if active_coupon_code:
+                                    if active_coupon_code and srv_sub > 0:
                                         c_chk = evaluate_coupon(active_coupon_code, srv_sub, session=session)
                                         if not c_chk["valid"]:
                                             st.error(c_chk["message"])
@@ -1226,12 +1385,13 @@ elif active == "Cart":
                                             c_obj.used_count = int(c_obj.used_count or 0) + 1
 
                                     srv_final = round(max(0.0, srv_sub - srv_disc), 2)
-                                    if abs(srv_final - final_inr) > 0.01:
+                                    if srv_final > 0.0:
                                         clear_catalog_cache()
-                                        st.warning("Project pricing changed while your cart was open. Please review the updated total.")
+                                        st.warning("Cart price updated on server. Please review the new total.")
                                         st.rerun()
 
                                     titles_list = [p.title for p in db_projs]
+                                    free_utr = f"FREE-{order_code}"
                                     session.add(
                                         Order(
                                             order_code=order_code,
@@ -1240,12 +1400,12 @@ elif active == "Cart":
                                             buyer_phone=buyer_phone.strip(),
                                             project_ids=[p.id for p in db_projs],
                                             project_titles=titles_list,
-                                            total_amount=srv_final,
+                                            total_amount=0.0,
                                             coupon_code=used_code,
                                             discount_amount=srv_disc,
-                                            utr_number=clean_utr,
-                                            payment_note=payment_note.strip(),
-                                            status="PENDING",
+                                            utr_number=free_utr,
+                                            payment_note="Free Project Claim" + (f" ({used_code})" if used_code else ""),
+                                            status="APPROVED",
                                         )
                                     )
                                     session.commit()
@@ -1256,12 +1416,130 @@ elif active == "Cart":
                                     buyer_email=clean_email,
                                     buyer_phone=buyer_phone.strip(),
                                     project_titles=titles_list,
-                                    total_amount=srv_final,
-                                    utr_number=clean_utr,
+                                    total_amount=0.0,
+                                    utr_number=free_utr,
                                     coupon_code=used_code,
                                     discount_amount=srv_disc,
-                                    payment_note=payment_note.strip(),
+                                    payment_note="Auto-approved Free Order",
                                 )
+                            st.session_state.last_submitted_order = (order_code, clean_email)
+                            st.session_state.cart = {}
+                            st.session_state.applied_coupon_code = ""
+                            st.session_state.pending_order_code = None
+                            switch_page("Access")
+                            st.rerun()
+            else:
+                st.markdown("#### 2. Pay Exact Amount via UPI QR & Submit UTR")
+                if get_secret("upi_id", "yourupiid@okaxis") == "yourupiid@okaxis":
+                    st.warning("Demo UPI ID (`yourupiid@okaxis`) is active. Add your real `upi_id` in Streamlit Secrets.")
+
+                qr_png, upi_uri = build_upi_qr_and_link(final_inr, order_code)
+                with st.container(border=True):
+                    st.markdown(
+                        f"**Scan & Pay Exact Amount:** `₹{final_inr:,.2f}`  |  **Ref:** `{order_code}`"
+                    )
+                    qc1, qc2, qc3 = st.columns([0.4, 1.2, 0.4])
+                    with qc2:
+                        st.image(qr_png, caption=f"UPI QR • ₹{final_inr:,.2f} • {order_code}", use_container_width=True)
+                    st.link_button(f"📱 Pay ₹{final_inr:,.2f} in UPI App (Mobile)", upi_uri, use_container_width=True)
+                    st.markdown(
+                        f"""
+                        <div class="exact-pay-guard">
+                            🛡️ <b>Amount &amp; UTR Verification:</b> Both your 12-digit UTR and exact credit of
+                            <b>₹{final_inr:,.2f}</b> are verified before unlocking. Partial or short transfers remain on hold.
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+
+                with st.form("utr_submit_form"):
+                    buyer_name = st.text_input("Your Full Name *")
+                    buyer_email = st.text_input("Email Address (used in Access My Projects) *")
+                    buyer_phone = st.text_input("WhatsApp / Phone Number *")
+                    utr_number = st.text_input("12-Digit UPI UTR / Reference Number *", placeholder="e.g., 435618294012")
+                    payment_ss = st.file_uploader(
+                        "Upload UPI Payment Screenshot (Optional — speeds up verification)",
+                        type=["png", "jpg", "jpeg", "webp"],
+                    )
+                    payment_note = st.text_input("UPI App Used / Optional Note", placeholder="e.g., Paid via GPay")
+
+                    if st.form_submit_button("✅ Submit Payment for Verification", type="primary", use_container_width=True):
+                        clean_utr = utr_number.strip()
+                        clean_email = buyer_email.strip().lower()
+                        if not (buyer_name.strip() and "@" in clean_email and len(buyer_phone.strip()) >= 8):
+                            st.error("Please fill in your full name, a valid email address, and phone number.")
+                        elif not re.fullmatch(r"[A-Za-z0-9]{10,22}", clean_utr):
+                            st.error("Please enter a valid 12-digit alphanumeric UPI UTR / Transaction ID.")
+                        else:
+                            requested_ids = [i["id"] for i in cart_items]
+                            factory = get_session_factory()
+                            try:
+                                with projectx_loader(
+                                    "Recording Your Order & Notifying Verification Desk...",
+                                    "Validating live cart total, encoding receipt & registering UTR...",
+                                ):
+                                    ss_data = encode_uploaded_image(payment_ss, max_px=950, quality=76) if payment_ss else ""
+                                    with factory() as session:
+                                        db_projs = session.query(Project).filter(Project.id.in_(requested_ids)).all()
+                                        if len(db_projs) != len(requested_ids):
+                                            clear_catalog_cache()
+                                            st.error("A project in your cart was updated. Refreshing cart...")
+                                            st.rerun()
+
+                                        srv_sub = round(sum(float(p.price_inr) for p in db_projs), 2)
+                                        srv_disc = 0.0
+                                        used_code = ""
+                                        if active_coupon_code:
+                                            c_chk = evaluate_coupon(active_coupon_code, srv_sub, session=session)
+                                            if not c_chk["valid"]:
+                                                st.error(c_chk["message"])
+                                                st.session_state.applied_coupon_code = ""
+                                                st.stop()
+                                            srv_disc = c_chk["discount"]
+                                            used_code = c_chk["code"]
+                                            c_obj = session.get(Coupon, c_chk["coupon_id"])
+                                            if c_obj:
+                                                c_obj.used_count = int(c_obj.used_count or 0) + 1
+
+                                        srv_final = round(max(0.0, srv_sub - srv_disc), 2)
+                                        if abs(srv_final - final_inr) > 0.01:
+                                            clear_catalog_cache()
+                                            st.warning("Project pricing changed while your cart was open. Please review the updated total.")
+                                            st.rerun()
+
+                                        titles_list = [p.title for p in db_projs]
+                                        session.add(
+                                            Order(
+                                                order_code=order_code,
+                                                buyer_name=buyer_name.strip(),
+                                                buyer_email=clean_email,
+                                                buyer_phone=buyer_phone.strip(),
+                                                project_ids=[p.id for p in db_projs],
+                                                project_titles=titles_list,
+                                                total_amount=srv_final,
+                                                coupon_code=used_code,
+                                                discount_amount=srv_disc,
+                                                utr_number=clean_utr,
+                                                payment_note=payment_note.strip(),
+                                                payment_screenshot=ss_data,
+                                                status="PENDING",
+                                            )
+                                        )
+                                        session.commit()
+
+                                    send_telegram_order_alert(
+                                        order_code=order_code,
+                                        buyer_name=buyer_name.strip(),
+                                        buyer_email=clean_email,
+                                        buyer_phone=buyer_phone.strip(),
+                                        project_titles=titles_list,
+                                        total_amount=srv_final,
+                                        utr_number=clean_utr,
+                                        coupon_code=used_code,
+                                        discount_amount=srv_disc,
+                                        payment_note=payment_note.strip(),
+                                        has_screenshot=bool(ss_data),
+                                    )
 
                                 st.session_state.last_submitted_order = (order_code, clean_email)
                                 st.session_state.cart = {}
@@ -1275,7 +1553,7 @@ elif active == "Cart":
                                 )
 
 # =====================================================================
-# 4. ACCESS MY PROJECTS (BUYER DELIVERY VAULT + EMAIL & UTR RECOVERY)
+# 4. ACCESS MY PROJECTS (BUYER DELIVERY VAULT + DISCREPANCY REMARKS)
 # =====================================================================
 elif active == "Access":
     st.subheader("🎓 Access My Projects")
@@ -1309,27 +1587,39 @@ elif active == "Access":
         if not has_query:
             st.error("Please enter both your Registered Email and your Order ID (or 12-Digit UTR).")
         else:
-            order, unlocked_projects = fetch_unlocked_projects_for_order(
-                buyer_email=lookup_email,
-                order_code=lookup_code,
-                utr_number=lookup_utr,
-            )
+            with projectx_loader("Unlocking Projectx Vault...", "Verifying payment status & assembling deliverables..."):
+                order, unlocked_projects = fetch_unlocked_projects_for_order(
+                    buyer_email=lookup_email,
+                    order_code=lookup_code,
+                    utr_number=lookup_utr,
+                )
+
             if not order:
                 st.error("No matching order found. Double-check your Registered Email and Order ID / 12-Digit UTR.")
             elif order.status == "PENDING":
                 st.warning(
-                    f"⏳ **Order ID: `{order.order_code}`** (UTR: `{order.utr_number}`, Amount: `₹{order.total_amount:,.2f}`) "
-                    "is awaiting payment verification. Refresh this page shortly after approval."
+                    f"⏳ **Order ID: `{order.order_code}`** (UTR: `{order.utr_number}`, Expected Amount: `₹{order.total_amount:,.2f}`) "
+                    "is awaiting amount & UTR verification. Refresh this page shortly after approval."
                 )
+                if order.admin_remark:
+                    st.info(f"📋 **Verification Desk Note:** {order.admin_remark}")
             elif order.status == "REJECTED":
+                reason_line = (
+                    f"\n\n📋 **Reason / Verification Note:** {order.admin_remark}"
+                    if order.admin_remark
+                    else ""
+                )
                 st.error(
-                    f"Order **`{order.order_code}`** could not be matched to a valid UPI payment for UTR `{order.utr_number}`. "
-                    "Please contact support with your payment screenshot."
+                    f"Order **`{order.order_code}`** (Expected: `₹{order.total_amount:,.2f}`, UTR: `{order.utr_number}`) "
+                    f"was not approved.{reason_line}"
                 )
             else:
                 st.success(
                     f"✅ Verified! **Order ID: `{order.order_code}`** — Showing {len(unlocked_projects)} project package(s) for **{order.buyer_name}**."
                 )
+                if order.admin_remark:
+                    st.info(f"📋 **Note from {STORE_NAME}:** {order.admin_remark}")
+
                 for proj in unlocked_projects:
                     mods = proj.vault_modules or {}
                     active_keys = [k for k in MODULE_LABELS if k in mods]
@@ -1457,7 +1747,7 @@ elif active == "Admin" and admin_visible:
             "in **Streamlit Cloud → App Settings → Secrets** so projects, coupons, and orders persist across restarts."
         )
     if not BRAND_LOGO_URI:
-        st.info("💡 Upload your `logo.png` image to the root of your GitHub repository to activate your image logo.")
+        st.info("💡 Upload `logo.png` to the root of your GitHub repository to display your image logo.")
 
     factory = get_session_factory()
     adm_orders, adm_cms, adm_coupons = st.tabs([
@@ -1467,7 +1757,7 @@ elif active == "Admin" and admin_visible:
     ])
 
     # -----------------------------------------------------------------
-    # TAB 1: ORDERS MANAGEMENT & CSV EXPORT
+    # TAB 1: ORDERS MANAGEMENT, AMOUNT/SCREENSHOT VERIFICATION & CSV
     # -----------------------------------------------------------------
     with adm_orders:
         with factory() as session:
@@ -1528,37 +1818,53 @@ elif active == "Admin" and admin_visible:
             for o in filtered_orders:
                 icon = "🟡 PENDING" if o.status == "PENDING" else ("🟢 APPROVED" if o.status == "APPROVED" else "🔴 REJECTED")
                 coupon_badge = f" • 🏷️ {o.coupon_code}" if o.coupon_code else ""
+                ss_badge = " • 📸 Screenshot" if o.payment_screenshot else ""
                 with st.expander(
-                    f"{icon} | {o.order_code} | {format_price(o.total_amount)}{coupon_badge} | UTR: {o.utr_number} | {o.buyer_name}",
+                    f"{icon} | {o.order_code} | Expected: {format_price(o.total_amount)}{coupon_badge}{ss_badge} | UTR: {o.utr_number} | {o.buyer_name}",
                     expanded=(o.status == "PENDING"),
                 ):
                     st.write(
                         f"**Buyer:** {o.buyer_name} (`{o.buyer_email}` | 📞 `{o.buyer_phone}`)  \n"
                         f"**Submitted:** {format_ist_timestamp(o.created_at)}  \n"
                         f"**Projects:** {', '.join(o.project_titles or [])}  \n"
-                        f"**UTR Reference:** `{o.utr_number}` | **Paid:** `₹{float(o.total_amount or 0.0):,.2f}`"
+                        f"**Expected Exact UPI Credit:** **`₹{float(o.total_amount or 0.0):,.2f}`** | **Submitted UTR:** `{o.utr_number}`"
                         + (
                             f" *(Coupon `{o.coupon_code}` saved ₹{float(o.discount_amount or 0.0):,.2f})*"
                             if o.coupon_code
                             else ""
                         )
-                        + f"  \n**Note:** {o.payment_note or '—'}"
+                        + f"  \n**Buyer Note:** {o.payment_note or '—'}"
+                    )
+
+                    if o.payment_screenshot:
+                        ss_img = decode_data_uri(o.payment_screenshot)
+                        if ss_img:
+                            with st.popover("📸 View Uploaded UPI Payment Screenshot"):
+                                st.image(ss_img, caption=f"{o.order_code} • Expected ₹{float(o.total_amount or 0.0):,.2f}", use_container_width=True)
+
+                    remark_val = st.text_input(
+                        "Verification Note / Short-Payment or Refund Remark (shown to buyer in Access My Projects)",
+                        value=o.admin_remark or "",
+                        placeholder="e.g., Short payment: Received ₹50 instead of ₹349 — please pay remaining ₹299.",
+                        key=f"rem_in_{o.id}",
                     )
 
                     b1, b2 = st.columns(2)
-                    if b1.button("✅ Approve & Unlock", key=f"ok_{o.id}", type="primary", use_container_width=True):
+                    if b1.button("✅ Verify Exact Amount & Unlock", key=f"ok_{o.id}", type="primary", use_container_width=True):
                         with factory() as session:
                             rec = session.get(Order, o.id)
                             if rec:
                                 rec.status = "APPROVED"
+                                rec.admin_remark = remark_val.strip()
                                 session.commit()
                         send_unlock_email_if_configured(o.buyer_email, o.buyer_name, o.order_code, o.project_titles)
                         st.rerun()
-                    if b2.button("❌ Reject UTR", key=f"no_{o.id}", use_container_width=True):
+                    if b2.button("❌ Reject / Hold (Short Pay or Bad UTR)", key=f"no_{o.id}", use_container_width=True):
                         with factory() as session:
                             rec = session.get(Order, o.id)
                             if rec:
                                 rec.status = "REJECTED"
+                                rec.admin_remark = remark_val.strip()
                                 session.commit()
                         st.rerun()
 
@@ -1580,12 +1886,13 @@ elif active == "Admin" and admin_visible:
 
                             e6, e7 = st.columns([1, 2])
                             new_amt = e6.number_input(
-                                "Total Paid (₹)",
+                                "Expected / Paid Amount (₹)",
                                 min_value=0.0,
                                 value=float(o.total_amount or 0.0),
                                 step=1.0,
                             )
-                            new_note = e7.text_input("Payment Note", value=o.payment_note or "")
+                            new_note = e7.text_input("Buyer Payment Note", value=o.payment_note or "")
+                            new_adm_rem = st.text_input("Admin Remark", value=o.admin_remark or "")
 
                             if st.form_submit_button("💾 Save Order Changes", use_container_width=True):
                                 try:
@@ -1599,6 +1906,7 @@ elif active == "Admin" and admin_visible:
                                             rec.status = new_status
                                             rec.total_amount = float(new_amt)
                                             rec.payment_note = new_note.strip()
+                                            rec.admin_remark = new_adm_rem.strip()
                                             session.commit()
                                     st.toast(f"Updated order {o.order_code}.", icon="✅")
                                     st.rerun()
@@ -1623,7 +1931,7 @@ elif active == "Admin" and admin_visible:
                                 st.rerun()
 
     # -----------------------------------------------------------------
-    # TAB 2: ALL-DOMAIN PROJECT CMS (WITH SEARCH KEYWORDS & CACHE CLEAR)
+    # TAB 2: ALL-DOMAIN PROJECT CMS
     # -----------------------------------------------------------------
     with adm_cms:
         with factory() as session:
