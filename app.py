@@ -5,6 +5,8 @@ import datetime as dt
 import functools
 import hmac
 import html
+import importlib
+import inspect as _py_inspect
 import io
 from pathlib import Path
 import re
@@ -14,16 +16,23 @@ from PIL import Image, ImageChops
 import streamlit as st
 from sqlalchemy.exc import IntegrityError
 
-import importlib
-import inspect as _py_inspect
 import db as _db_mod
 import payments as _payments_mod
 
 _REQUIRED_DB_NAMES = (
-    "IST", "MODULE_LABELS", "Coupon", "Order", "Project",
-    "clear_catalog_cache", "evaluate_coupon", "fetch_live_projects_by_ids",
-    "fetch_public_catalog", "fetch_unlocked_projects_for_order",
-    "get_secret", "get_session_factory", "search_and_filter_catalog",
+    "IST",
+    "MODULE_LABELS",
+    "Coupon",
+    "Order",
+    "Project",
+    "clear_catalog_cache",
+    "evaluate_coupon",
+    "fetch_live_projects_by_ids",
+    "fetch_public_catalog",
+    "fetch_unlocked_projects_for_order",
+    "get_secret",
+    "get_session_factory",
+    "search_and_filter_catalog",
 )
 if not all(hasattr(_db_mod, name) for name in _REQUIRED_DB_NAMES):
     _db_mod = importlib.reload(_db_mod)
@@ -66,6 +75,7 @@ from payments import (
     send_telegram_test_alert,
     send_unlock_email_if_configured,
 )
+
 # Brand configuration
 STORE_NAME = get_secret("store_name", "Projectx").strip() or "Projectx"
 STORE_TAGLINE = (
@@ -1456,18 +1466,32 @@ elif active == "Cart":
                             st.rerun()
             else:
                 st.markdown("#### 2. Pay Exact Amount via UPI QR & Submit UTR")
-                if get_secret("upi_id", "yourupiid@okaxis") == "yourupiid@okaxis":
+                active_upi_id = get_secret("upi_id", "yourupiid@okaxis").strip()
+                if active_upi_id == "yourupiid@okaxis":
                     st.warning("Demo UPI ID (`yourupiid@okaxis`) is active. Add your real `upi_id` in Streamlit Secrets.")
 
-                qr_png, upi_uri = build_upi_qr_and_link(final_inr, order_code)
+                qr_png, _ = build_upi_qr_and_link(final_inr, order_code)
                 with st.container(border=True):
                     st.markdown(
                         f"**Scan & Pay Exact Amount:** `₹{final_inr:,.2f}`  |  **Ref:** `{order_code}`"
                     )
-                    qc1, qc2, qc3 = st.columns([0.4, 1.2, 0.4])
+                    qc1, qc2, qc3 = st.columns([0.35, 1.3, 0.35])
                     with qc2:
                         st.image(qr_png, caption=f"UPI QR • ₹{final_inr:,.2f} • {order_code}", use_container_width=True)
-                    st.link_button(f"📱 Pay ₹{final_inr:,.2f} in UPI App (Mobile)", upi_uri, use_container_width=True)
+
+                    st.download_button(
+                        "⬇️ Save QR Image (Scan from Gallery on Mobile)",
+                        data=qr_png,
+                        file_name=f"{order_code}_UPI_QR.png",
+                        mime="image/png",
+                        use_container_width=True,
+                    )
+                    st.caption("**Or tap the copy icon to pay directly via UPI ID in PhonePe / GPay / Paytm:**")
+                    st.code(active_upi_id, language=None)
+                    st.caption(
+                        "📱 **Paying on the same phone?** Tap **Save QR Image**, open PhonePe/GPay → **Scan any QR** → "
+                        f"**Gallery icon**, and pick the saved QR (or paste the UPI ID above and send **₹{final_inr:,.2f}**)."
+                    )
                     st.markdown(
                         f"""
                         <div class="exact-pay-guard">
