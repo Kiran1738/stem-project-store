@@ -1,6 +1,7 @@
 import hmac
 import html
 import re
+import time
 import uuid
 import streamlit as st
 from sqlalchemy.exc import IntegrityError
@@ -26,6 +27,11 @@ from payments import (
 STORE_NAME = "STEM Project Lab"
 STORE_TAGLINE = "School-to-College Exhibition & Competition Blueprints"
 
+# Admin security settings
+ADMIN_TIMEOUT_SECONDS = 30 * 60  # Auto-logout after 30 minutes of inactivity
+MAX_LOGIN_ATTEMPTS = 5           # Lock login after 5 failed attempts
+LOCKOUT_SECONDS = 60             # Cooldown duration in seconds
+
 GRADE_OPTIONS = [
     "School (Grades 6-8)",
     "High School (Grades 9-12)",
@@ -45,7 +51,6 @@ SUBJECT_OPTIONS = [
 
 DIFFICULTY_OPTIONS = ["Basic", "Intermediate", "Hard"]
 
-# Visual gradients & icons when a project card has no uploaded cover photo yet
 SUBJECT_VISUALS = {
     "Robotics": ("🤖", "linear-gradient(135deg, #1E3A8A 0%, #3B82F6 100%)"),
     "IoT & Smart Systems": ("📡", "linear-gradient(135deg, #0F766E 0%, #14B8A6 100%)"),
@@ -68,6 +73,15 @@ def safe_get_secret(key: str, default: str = "") -> str:
         return default
 
 
+def format_price(price: float) -> str:
+    """Formats ₹0 as FREE, whole numbers cleanly without decimals, and fractional prices with paise."""
+    if price <= 0:
+        return "FREE"
+    if float(price).is_integer():
+        return f"₹{int(price):,}"
+    return f"₹{price:,.2f}"
+
+
 st.set_page_config(
     page_title=f"{STORE_NAME} | STEM Projects",
     page_icon="🔬",
@@ -75,11 +89,10 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# Responsive CSS clearing Streamlit's fixed top toolbar and adapting across 320px phones to 1920px+ PCs
 st.markdown(
     """
     <style>
-    /* 1. Clear Streamlit's 60px fixed top toolbar so top nav is NEVER cut off */
+    /* 1. Clear Streamlit's 60px fixed top toolbar so top nav is never cut off */
     [data-testid="stAppViewBlockContainer"],
     [data-testid="stMain"] .block-container,
     .block-container {
@@ -143,7 +156,7 @@ st.markdown(
         border-radius: 999px;
     }
 
-    /* 3. Responsive Top Navigation Pill Bar (PC single row, Mobile 2-row flex grid) */
+    /* 3. Responsive Top Navigation Pill Bar */
     .st-key-nav_bar {
         background: #FFFFFF;
         padding: 6px;
@@ -345,8 +358,16 @@ st.markdown(
         border-radius: 999px;
         margin-bottom: 0.4rem;
     }
+    .admin-active-strip {
+        background: #FEF2F2;
+        border: 1px solid #FECACA;
+        color: #991B1B;
+        padding: 0.45rem 0.9rem;
+        border-radius: 10px;
+        font-size: 0.84rem;
+        font-weight: 600;
+    }
 
-    /* Constrain uploaded cover thumbnails so cards stay uniform */
     [data-testid="stImage"] img {
         border-radius: 10px;
     }
@@ -397,6 +418,30 @@ if "nav_bar" not in st.session_state:
 if "pending_order_code" not in st.session_state:
     st.session_state.pending_order_code = None
 
+
+def switch_page(page_key: str):
+    st.session_state._goto_page = page_key
+
+
+def logout_admin(redirect_home: bool = True):
+    """Clears all admin authentication state and returns to public view."""
+    st.session_state.is_admin_authed = False
+    st.session_state.pop("admin_last_active", None)
+    st.session_state._admin_logged_out_toast = True
+    if redirect_home:
+        switch_page("Home")
+
+
+# Enforce 30-minute admin inactivity timeout before rendering navigation
+if st.session_state.get("is_admin_authed"):
+    last_active = st.session_state.get("admin_last_active", time.time())
+    if time.time() - last_active > ADMIN_TIMEOUT_SECONDS:
+        st.session_state.is_admin_authed = False
+        st.session_state.pop("admin_last_active", None)
+        st.session_state._admin_expired_notice = True
+    else:
+        st.session_state.admin_last_active = time.time()
+
 # Sync programmatic page jumps BEFORE rendering the nav widget
 if st.session_state.get("_goto_page"):
     target_page = st.session_state.pop("_goto_page")
@@ -404,14 +449,9 @@ if st.session_state.get("_goto_page"):
     st.session_state.nav_bar = target_page
 
 
-def switch_page(page_key: str):
-    st.session_state._goto_page = page_key
-
-
 def _on_nav_change():
     chosen = st.session_state.get("nav_bar")
     if chosen is None:
-        # Prevent blank deselection if user taps the already-active tab
         st.session_state.nav_bar = st.session_state.active_page
     else:
         st.session_state.active_page = chosen
@@ -444,12 +484,18 @@ def diff_badge_class(difficulty: str) -> str:
     return "badge-pill diff-intermediate"
 
 
+if st.session_state.pop("_admin_logged_out_toast", False):
+    st.toast("Logged out of Admin securely.", icon="🔒")
+
+if st.session_state.pop("_admin_expired_notice", False):
+    st.warning("Admin session timed out after 30 minutes of inactivity. Please sign in again.")
+
 catalog = fetch_public_catalog()
 cart_count = len(st.session_state.cart)
 cart_sum = sum(i["price_inr"] for i in st.session_state.cart.values())
 
 # Top Brand Header
-cart_summary_text = f"🛒 {cart_count} item(s) • ₹{cart_sum:,.0f}" if cart_count else "🛒 Cart Empty"
+cart_summary_text = f"🛒 {cart_count} item(s) • {format_price(cart_sum) if cart_sum > 0 else '₹0'}" if cart_count else "🛒 Cart Empty"
 st.markdown(
     f"""
     <div class="brand-bar">
@@ -466,13 +512,27 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+# Persistent global logout strip whenever Admin is unlocked (even while browsing Home/Projects)
+if st.session_state.get("is_admin_authed") and st.session_state.active_page != "Admin":
+    adm_bar_l, adm_bar_r = st.columns([3.8, 1.2])
+    with adm_bar_l:
+        st.markdown(
+            "<div class='admin-active-strip'>🛡️ Admin Session Active — remember to log out on shared devices.</div>",
+            unsafe_allow_html=True,
+        )
+    with adm_bar_r:
+        if st.button("🚪 Logout Admin", key="global_admin_logout", use_container_width=True):
+            logout_admin(redirect_home=False)
+            st.rerun()
+
 # Responsive Top Navigation Pill Bar
+admin_nav_label = "⚙️ Admin (Active)" if st.session_state.get("is_admin_authed") else "⚙️ Admin"
 nav_labels = {
     "Home": "🏠 Home",
     "Projects": f"🔬 Projects ({len(catalog)})",
     "Cart": f"🛒 Cart ({cart_count})",
     "Unlock": "🔓 Unlock Kit",
-    "Admin": "⚙️ Admin",
+    "Admin": admin_nav_label,
 }
 
 st.pills(
@@ -489,6 +549,7 @@ st.pills(
 @st.dialog("Project Overview & Included Deliverables", width="large")
 def show_project_brief_modal(proj: dict):
     d_cls = diff_badge_class(proj["difficulty"])
+    price_txt = format_price(proj["price_inr"])
     st.markdown(
         f"<span class='badge-pill'>{html.escape(proj['grade_level'])}</span>"
         f"<span class='badge-pill'>{html.escape(proj['subject'])}</span>"
@@ -502,12 +563,12 @@ def show_project_brief_modal(proj: dict):
 
     st.write(proj["short_brief"])
     c1, c2 = st.columns(2)
-    c1.metric("Digital Blueprint Price", f"₹{proj['price_inr']:,.0f}")
+    c1.metric("Digital Blueprint Price", price_txt)
     c2.metric("Est. Hardware Build Cost", proj["est_hardware_cost"])
     st.caption(f"🏆 **Recommended Expos:** {proj['expo_tags']}")
 
     bullets = "\n".join(f"- ✅ **{b}**" for b in proj["included_badges"])
-    st.info(f"🔒 **Unlocked immediately after payment verification:**\n{bullets}")
+    st.info(f"🔒 **Unlocked after checkout verification:**\n{bullets}")
 
     if proj["id"] in st.session_state.cart:
         m1, m2 = st.columns(2)
@@ -518,7 +579,7 @@ def show_project_brief_modal(proj: dict):
             del st.session_state.cart[proj["id"]]
             st.rerun()
     else:
-        if st.button(f"Add to Cart — ₹{proj['price_inr']:,.0f}", type="primary", use_container_width=True):
+        if st.button(f"Add to Cart — {price_txt}", type="primary", use_container_width=True):
             st.session_state.cart[proj["id"]] = proj
             st.rerun()
 
@@ -530,6 +591,7 @@ def render_project_card(proj: dict, key_prefix: str):
     )
     d_cls = diff_badge_class(proj["difficulty"])
     img_src = decode_data_uri(proj.get("thumbnail_data", ""))
+    price_txt = format_price(proj["price_inr"])
 
     with st.container(border=True):
         if img_src:
@@ -542,7 +604,7 @@ def render_project_card(proj: dict, key_prefix: str):
                         <span class="{d_cls}">{html.escape(proj['difficulty'])}</span>
                     </div>
                     <span class="price-pill" style="background:#EFF6FF; color:#1D4ED8; box-shadow:none; border:1px solid #BFDBFE;">
-                        ₹{proj['price_inr']:,.0f}
+                        {html.escape(price_txt)}
                     </span>
                 </div>
                 """,
@@ -554,7 +616,7 @@ def render_project_card(proj: dict, key_prefix: str):
                 <div class="card-banner" style="background: {grad};">
                     <div class="card-banner-top">
                         <span class="card-icon">{icon}</span>
-                        <span class="price-pill">₹{proj['price_inr']:,.0f}</span>
+                        <span class="price-pill">{html.escape(price_txt)}</span>
                     </div>
                     <div class="card-banner-sub">{html.escape(proj['subject'])} • {html.escape(proj['grade_level'])}</div>
                 </div>
@@ -594,7 +656,7 @@ def render_project_card(proj: dict, key_prefix: str):
                 st.rerun()
         else:
             if b2.button(
-                f"Add • ₹{proj['price_inr']:,.0f}",
+                f"Add • {price_txt}",
                 key=f"{key_prefix}_add_{proj['id']}",
                 type="primary",
                 use_container_width=True,
@@ -736,7 +798,7 @@ elif active == "Projects":
                     render_project_card(proj, key_prefix="cat")
 
 # =====================================================================
-# 3. CART & UPI QR CHECKOUT
+# 3. CART & UPI QR CHECKOUT (HANDLES ANY CUSTOM PRICE + ₹0 FREE KITS)
 # =====================================================================
 elif active == "Cart":
     st.subheader("🛒 Your Cart & Direct UPI Checkout")
@@ -753,7 +815,7 @@ elif active == "Cart":
 
         order_code = st.session_state.pending_order_code
         cart_items = list(st.session_state.cart.values())
-        total_inr = sum(i["price_inr"] for i in cart_items)
+        total_inr = round(sum(float(i["price_inr"]) for i in cart_items), 2)
 
         left_col, right_col = st.columns([1.1, 1])
 
@@ -764,7 +826,7 @@ elif active == "Cart":
                     ic1, ic2 = st.columns([3.5, 1])
                     with ic1:
                         st.markdown(f"**{item['title']}**")
-                        st.caption(f"{item['grade_level']} • {item['subject']} • **₹{item['price_inr']:,.0f}**")
+                        st.caption(f"{item['grade_level']} • {item['subject']} • **{format_price(item['price_inr'])}**")
                         st.caption("Includes: " + ", ".join(item["included_badges"]))
                     with ic2:
                         if st.button("Remove", key=f"cdel_{item['id']}", use_container_width=True):
@@ -772,44 +834,24 @@ elif active == "Cart":
                             st.rerun()
 
             with st.container(border=True):
-                st.metric("Total Payable Amount", f"₹{total_inr:,.2f}")
+                st.metric("Total Payable Amount", "FREE (₹0)" if total_inr <= 0 else f"₹{total_inr:,.2f}")
                 st.caption(f"Order Reference ID: `{order_code}`")
 
         with right_col:
-            st.markdown("#### 2. Pay via UPI QR & Submit UTR")
-            if safe_get_secret("upi_id", "yourupiid@okaxis") == "yourupiid@okaxis":
-                st.warning("Demo UPI ID (`yourupiid@okaxis`) is active. Add your real `upi_id` in Streamlit Secrets.")
+            if total_inr <= 0:
+                st.markdown("#### 2. Instant Free Unlock")
+                with st.form("free_claim_form"):
+                    st.caption("No payment required for free blueprints. Enter your details below to unlock immediately:")
+                    buyer_name = st.text_input("Your Full Name *")
+                    buyer_email = st.text_input("Email Address (used to access your files) *")
+                    buyer_phone = st.text_input("WhatsApp / Phone Number *")
 
-            qr_png, upi_uri = build_upi_qr_and_link(total_inr, order_code)
-            with st.container(border=True):
-                st.markdown(
-                    f"**Scan & Pay Exact Amount:** `₹{total_inr:,.2f}`  |  **Ref:** `{order_code}`"
-                )
-                qc1, qc2, qc3 = st.columns([0.4, 1.2, 0.4])
-                with qc2:
-                    st.image(qr_png, caption=f"UPI QR • {order_code}", use_container_width=True)
-                st.link_button("📱 Tap to Pay in UPI App (Mobile)", upi_uri, use_container_width=True)
-                st.caption(
-                    "💡 After paying in GPay, PhonePe, Paytm, or BHIM, copy the **12-digit UPI Transaction ID / UTR** from your payment receipt and enter it below."
-                )
-
-            with st.form("utr_submit_form"):
-                buyer_name = st.text_input("Your Full Name *")
-                buyer_email = st.text_input("Email Address (used to unlock your files) *")
-                buyer_phone = st.text_input("WhatsApp / Phone Number *")
-                utr_number = st.text_input("12-Digit UPI UTR / Reference Number *", placeholder="e.g., 435618294012")
-                payment_note = st.text_input("UPI App Used / Optional Note", placeholder="e.g., Paid via PhonePe")
-
-                if st.form_submit_button("✅ Submit Payment for Verification", type="primary", use_container_width=True):
-                    clean_utr = utr_number.strip()
-                    clean_email = buyer_email.strip().lower()
-                    if not (buyer_name.strip() and "@" in clean_email and len(buyer_phone.strip()) >= 8):
-                        st.error("Please fill in your full name, a valid email address, and phone number.")
-                    elif not re.fullmatch(r"[A-Za-z0-9]{10,22}", clean_utr):
-                        st.error("Please enter a valid 12-digit alphanumeric UPI UTR / Transaction ID.")
-                    else:
-                        factory = get_session_factory()
-                        try:
+                    if st.form_submit_button("🔓 Claim Free Project Kit Now", type="primary", use_container_width=True):
+                        clean_email = buyer_email.strip().lower()
+                        if not (buyer_name.strip() and "@" in clean_email and len(buyer_phone.strip()) >= 8):
+                            st.error("Please fill in your full name, a valid email address, and phone number.")
+                        else:
+                            factory = get_session_factory()
                             with factory() as session:
                                 session.add(
                                     Order(
@@ -819,10 +861,10 @@ elif active == "Cart":
                                         buyer_phone=buyer_phone.strip(),
                                         project_ids=[i["id"] for i in cart_items],
                                         project_titles=[i["title"] for i in cart_items],
-                                        total_amount=total_inr,
-                                        utr_number=clean_utr,
-                                        payment_note=payment_note.strip(),
-                                        status="PENDING",
+                                        total_amount=0.0,
+                                        utr_number=f"FREE-{order_code}",
+                                        payment_note="Free Blueprint Claim",
+                                        status="APPROVED",
                                     )
                                 )
                                 session.commit()
@@ -831,8 +873,64 @@ elif active == "Cart":
                             st.session_state.pending_order_code = None
                             switch_page("Unlock")
                             st.rerun()
-                        except IntegrityError:
-                            st.error("This UTR number was already submitted. Check your order status in Unlock Kit.")
+            else:
+                st.markdown("#### 2. Pay via UPI QR & Submit UTR")
+                if safe_get_secret("upi_id", "yourupiid@okaxis") == "yourupiid@okaxis":
+                    st.warning("Demo UPI ID (`yourupiid@okaxis`) is active. Add your real `upi_id` in Streamlit Secrets.")
+
+                qr_png, upi_uri = build_upi_qr_and_link(total_inr, order_code)
+                with st.container(border=True):
+                    st.markdown(
+                        f"**Scan & Pay Exact Amount:** `₹{total_inr:,.2f}`  |  **Ref:** `{order_code}`"
+                    )
+                    qc1, qc2, qc3 = st.columns([0.4, 1.2, 0.4])
+                    with qc2:
+                        st.image(qr_png, caption=f"UPI QR • {order_code}", use_container_width=True)
+                    st.link_button("📱 Tap to Pay in UPI App (Mobile)", upi_uri, use_container_width=True)
+                    st.caption(
+                        "💡 After paying in GPay, PhonePe, Paytm, or BHIM, copy the **12-digit UPI Transaction ID / UTR** from your payment receipt and enter it below."
+                    )
+
+                with st.form("utr_submit_form"):
+                    buyer_name = st.text_input("Your Full Name *")
+                    buyer_email = st.text_input("Email Address (used to unlock your files) *")
+                    buyer_phone = st.text_input("WhatsApp / Phone Number *")
+                    utr_number = st.text_input("12-Digit UPI UTR / Reference Number *", placeholder="e.g., 435618294012")
+                    payment_note = st.text_input("UPI App Used / Optional Note", placeholder="e.g., Paid via PhonePe")
+
+                    if st.form_submit_button("✅ Submit Payment for Verification", type="primary", use_container_width=True):
+                        clean_utr = utr_number.strip()
+                        clean_email = buyer_email.strip().lower()
+                        if not (buyer_name.strip() and "@" in clean_email and len(buyer_phone.strip()) >= 8):
+                            st.error("Please fill in your full name, a valid email address, and phone number.")
+                        elif not re.fullmatch(r"[A-Za-z0-9]{10,22}", clean_utr):
+                            st.error("Please enter a valid 12-digit alphanumeric UPI UTR / Transaction ID.")
+                        else:
+                            factory = get_session_factory()
+                            try:
+                                with factory() as session:
+                                    session.add(
+                                        Order(
+                                            order_code=order_code,
+                                            buyer_name=buyer_name.strip(),
+                                            buyer_email=clean_email,
+                                            buyer_phone=buyer_phone.strip(),
+                                            project_ids=[i["id"] for i in cart_items],
+                                            project_titles=[i["title"] for i in cart_items],
+                                            total_amount=total_inr,
+                                            utr_number=clean_utr,
+                                            payment_note=payment_note.strip(),
+                                            status="PENDING",
+                                        )
+                                    )
+                                    session.commit()
+                                st.session_state.last_submitted_order = (order_code, clean_email)
+                                st.session_state.cart = {}
+                                st.session_state.pending_order_code = None
+                                switch_page("Unlock")
+                                st.rerun()
+                            except IntegrityError:
+                                st.error("This UTR number was already submitted. Check your order status in Unlock Kit.")
 
 # =====================================================================
 # 4. UNLOCK PURCHASES (BUYER VAULT)
@@ -842,8 +940,7 @@ elif active == "Unlock":
     def_code, def_email = st.session_state.get("last_submitted_order", ("", ""))
     if def_code:
         st.success(
-            f"Order **{def_code}** submitted! Please save your Order ID (`{def_code}`). "
-            "Once your UTR is verified, your complete files unlock below."
+            f"Order **{def_code}** recorded! Save your Order ID (`{def_code}`) to access your files below."
         )
 
     with st.container(border=True):
@@ -867,7 +964,7 @@ elif active == "Unlock":
                 "Please contact support with your payment screenshot."
             )
         else:
-            st.success(f"✅ Payment Verified! Showing {len(unlocked_projects)} unlocked project kit(s) for **{order.buyer_name}**.")
+            st.success(f"✅ Verified! Showing {len(unlocked_projects)} unlocked project kit(s) for **{order.buyer_name}**.")
             for proj in unlocked_projects:
                 mods = proj.vault_modules or {}
                 active_keys = [k for k in MODULE_LABELS if k in mods]
@@ -927,10 +1024,10 @@ elif active == "Unlock":
                                         st.markdown(f"- 🔗 **[{r['title']}]({r['url']})**")
 
 # =====================================================================
-# 5. ADMIN CMS — VERIFY ORDERS + CREATE / EDIT / DELETE PROJECTS
+# 5. ADMIN CMS — SECURE LOGIN, LOGOUT, ORDER APPROVAL & PROJECT CMS
 # =====================================================================
 elif active == "Admin":
-    expected_pwd = safe_get_secret("admin_password", "MyStrongStemPassword2026!")
+    expected_pwd = safe_get_secret("admin_password", "").strip()
 
     if not st.session_state.get("is_admin_authed"):
         _, login_col, _ = st.columns([1, 1.4, 1])
@@ -938,20 +1035,65 @@ elif active == "Admin":
             with st.container(border=True):
                 st.subheader("⚙️ Seller Admin Sign In")
                 st.caption("Restricted to store administrator for approving UPI payments and publishing projects.")
-                pwd = st.text_input("Admin Password", type="password")
-                if st.button("Sign In to Admin CMS", type="primary", use_container_width=True):
-                    if hmac.compare_digest(pwd, expected_pwd):
-                        st.session_state.is_admin_authed = True
-                        st.rerun()
-                    else:
-                        st.error("Incorrect password.")
+
+                if not expected_pwd:
+                    st.error(
+                        "Admin password is not configured in Secrets yet. "
+                        "Open **Streamlit Cloud → App Settings → Secrets** and set `admin_password`."
+                    )
+                    st.stop()
+
+                lock_until = st.session_state.get("admin_lock_until", 0.0)
+                remaining_lock = int(lock_until - time.time())
+                if remaining_lock > 0:
+                    st.error(f"Too many failed attempts. Please wait {remaining_lock} seconds before trying again.")
+                    st.stop()
+
+                with st.form("admin_login_form", clear_on_submit=True):
+                    pwd = st.text_input("Admin Password", type="password")
+                    login_submitted = st.form_submit_button(
+                        "🔒 Sign In to Admin CMS", type="primary", use_container_width=True
+                    )
+                    if login_submitted:
+                        if hmac.compare_digest(pwd, expected_pwd):
+                            st.session_state.is_admin_authed = True
+                            st.session_state.admin_last_active = time.time()
+                            st.session_state.admin_fail_count = 0
+                            st.session_state.admin_lock_until = 0.0
+                            st.rerun()
+                        else:
+                            fails = st.session_state.get("admin_fail_count", 0) + 1
+                            if fails >= MAX_LOGIN_ATTEMPTS:
+                                st.session_state.admin_lock_until = time.time() + LOCKOUT_SECONDS
+                                st.session_state.admin_fail_count = 0
+                                st.error(f"Too many incorrect attempts. Locked for {LOCKOUT_SECONDS} seconds.")
+                            else:
+                                st.session_state.admin_fail_count = fails
+                                st.error(f"Incorrect password ({MAX_LOGIN_ATTEMPTS - fails} attempt(s) left).")
         st.stop()
 
-    top_a1, top_a2 = st.columns([3.5, 1])
-    top_a1.subheader("⚙️ Seller Admin CMS")
-    if top_a2.button("Lock Admin", use_container_width=True):
-        st.session_state.is_admin_authed = False
-        st.rerun()
+    # Admin Header with Dedicated Logout Button
+    top_a1, top_a2 = st.columns([3.4, 1.1])
+    with top_a1:
+        st.subheader("⚙️ Seller Admin CMS")
+        st.caption("Auto-locks after 30 minutes of inactivity.")
+    with top_a2:
+        if st.button("🚪 Logout Admin", type="primary", use_container_width=True):
+            logout_admin(redirect_home=True)
+            st.rerun()
+
+    # Live configuration health alerts so misconfigured Cloud Secrets are obvious
+    active_db_url = safe_get_secret("database_url", "sqlite:///stem_store_local.db").strip()
+    if active_db_url.startswith("sqlite"):
+        st.warning(
+            "⚠️ **Temporary SQLite Database Active:** Set `database_url` to your Neon/Supabase PostgreSQL string "
+            "in **Streamlit Cloud → App Settings → Secrets** so projects and orders persist across cloud restarts."
+        )
+    if expected_pwd == "ChangeThisStrongPassword123!":
+        st.error(
+            "⚠️ **Default Password Detected:** Change `admin_password` in **Streamlit Cloud → App Settings → Secrets** "
+            "immediately because `ChangeThisStrongPassword123!` was previously committed to Git."
+        )
 
     factory = get_session_factory()
     adm_orders, adm_cms = st.tabs(["1. Verify UPI Orders", "2. Add / Edit / Delete Projects"])
@@ -967,12 +1109,12 @@ elif active == "Admin":
             m1, m2, m3 = st.columns(3)
             m1.metric("Pending Verifications", str(pending_cnt))
             m2.metric("Total Orders", str(len(orders)))
-            m3.metric("Approved Revenue", f"₹{approved_rev:,.0f}")
+            m3.metric("Approved Revenue", f"₹{approved_rev:,.2f}")
 
             for o in orders:
                 icon = "🟡 PENDING" if o.status == "PENDING" else ("🟢 APPROVED" if o.status == "APPROVED" else "🔴 REJECTED")
                 with st.expander(
-                    f"{icon} | {o.order_code} | ₹{o.total_amount:,.0f} | UTR: {o.utr_number} | {o.buyer_name}",
+                    f"{icon} | {o.order_code} | {format_price(o.total_amount)} | UTR: {o.utr_number} | {o.buyer_name}",
                     expanded=(o.status == "PENDING"),
                 ):
                     st.write(f"**Buyer:** {o.buyer_name} (`{o.buyer_email}` | 📞 `{o.buyer_phone}`)")
@@ -1031,7 +1173,6 @@ elif active == "Admin":
             grades = list(dict.fromkeys(GRADE_OPTIONS + ([editing_proj.grade_level] if editing_proj else [])))
             subjects = list(dict.fromkeys(SUBJECT_OPTIONS + ([editing_proj.subject] if editing_proj else [])))
 
-            # 2x2 responsive layout so dropdowns never squish on laptops or phones
             r1a, r1b = st.columns(2)
             grade_level = r1a.selectbox(
                 "Grade Level",
@@ -1052,11 +1193,12 @@ elif active == "Admin":
                 if (editing_proj and editing_proj.difficulty in DIFFICULTY_OPTIONS)
                 else 0,
             )
+            # Unrestricted custom pricing: set ₹0 for Free, ₹1 for test, or any custom amount
             price_inr = r2b.number_input(
-                "Digital Blueprint Price (₹)",
-                min_value=49.0,
-                value=float(editing_proj.price_inr) if editing_proj else 299.0,
-                step=50.0,
+                "Digital Blueprint Price (₹) — set 0 for Free",
+                min_value=0.0,
+                value=max(0.0, float(editing_proj.price_inr)) if editing_proj else 99.0,
+                step=1.0,
             )
 
             r3a, r3b = st.columns(2)
